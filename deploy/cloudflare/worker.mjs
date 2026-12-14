@@ -1,0 +1,238 @@
+import { enabled, notify } from './notices.mjs'
+import { dutyEnabled } from './dispatch-notices.mjs'
+import { displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
+import { authorize } from './auth.mjs'
+import {
+  configured,
+  launch,
+  verifyApproval,
+  syncApprovals,
+  listExceptions,
+  reconcile,
+} from './approval.mjs'
+import { body, nowChina, check, number, Fault, stmt, row } from './common.mjs'
+import { command, history, choices, board, reminders, monthData, snapshot } from './fleet.mjs'
+import { statistics } from './statistics.mjs'
+import { calendar, reportData } from './reports.mjs'
+async function business(req, url, user, env, ctx) {
+  const db = env.DB
+  const route = url.pathname.slice('/api/v1/'.length),
+    q = url.searchParams,
+    now = nowChina()
+  if (req.method === 'POST') {
+    if (route === 'hr/reconcile' && !url.search) {
+      check(user.hr, '仅限 HR 操作。', 403)
+      const c = await body(req)
+      check(c.scope !== 'personal', '仅限 HR 操作。', 403)
+      return Response.json(await reconcile(env, user, number(c.id), c.operation))
+    }
+    check(route === 'commands' && !url.search, '操作不存在。', 404)
+    const c = await body(req)
+    if (c.action === 'apply') check(configured(env), '钉钉审批尚未就绪，暂不能申请。', 503)
+    const result = await command(
+      db,
+      user,
+      c,
+      now,
+      c.action === 'apply' ? await identity(env, user) : null,
+      env
+    )
+    return Response.json(
+      c.action === 'apply' && !directApproval(env) ? await launch(env, user, result.id) : result
+    )
+  }
+  if (q.get('scope') === 'personal') user = { ...user, hr: false }
+  if (route.startsWith('hr/')) check(user.hr, '无权操作。', 403)
+  const id = () => number(q.get('id'))
+  if (route === 'hr/vehicle') {
+    const before = q.get('before')
+    const { results } = await stmt(
+      db,
+      `SELECT e.seq,e.happened,e.actor,e.action,e.detail
+      FROM events e WHERE ((e.action IN ('add','retire','restore') AND e.result=?1)
+        OR (e.action IN ('issue','hold','resolve','maintenance') AND e.result IN (SELECT id FROM issues WHERE car=?1)))
+      ${before ? ' AND e.seq<?2' : ''} ORDER BY e.seq DESC LIMIT 21`,
+      id(),
+      ...(before ? [number(before)] : [])
+    ).all()
+    return Response.json({ events: displayNames(user, results.slice(0, 20)), more: results.length > 20 })
+  }
+  if (route === 'hr/statistics' || route === 'hr/records')
+    return Response.json(await statistics(db, q, now, route === 'hr/records'))
+  if (route === 'hr/history') return Response.json(await history(db, id(), now, user))
+  if (route === 'hr/month') return Response.json(await monthData(db, q.get('month'), now))
+  if (route === 'hr/report' || route === 'hr/export')
+    return reportData(db, q, now, route === 'hr/export', user)
+  if (route === 'reminders') return Response.json(await reminders(db, user, now, team(env)))
+  if (route === 'hr/review') {
+    const [exceptions, jobs, warnings] = await Promise.all([
+      listExceptions(db),
+      stmt(db, "SELECT name,checked,result FROM jobs4 WHERE name IN ('notice','oa')").all(),
+      stmt(
+        db,
+        "SELECT trip,phase,status,created,code FROM notices WHERE status IN ('failed','unconfirmed') ORDER BY created DESC LIMIT 10"
+      ).all(),
+    ])
+    return Response.json({
+      exceptions: displayNames(user, exceptions),
+      jobs: jobs.results,
+      warnings: warnings.results,
+      notifications: enabled(env),
+      duty: enabled(env) && dutyEnabled(env),
+    })
+  }
+  const day = q.get('day')
+  if (day) check(/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)), '日期错误。')
+  const data = await snapshot(db, now, false, {
+    user,
+    day,
+    multi: team(env),
+    assignment: route === 'hr/choices' ? id() : null,
+    overdue: route === 'hr/choices' && q.get('handover') === 'overdue',
+    management: user.hr && q.get('management') === '1',
+  })
+  switch (route) {
+    case 'board':
+      if (
+        ctx?.waitUntil &&
+        data.trips.some(
+          (t) =>
+            t.oa === 'review' &&
+            (t.method !== 'company' || t.retro || t.end > now) &&
+            (user.hr || t.uid === user.id)
+        )
+      )
+        ctx.waitUntil(syncApprovals(env, false, user.hr ? null : user.id).catch(() => {}))
+      return Response.json({
+        ...board(data, user, day),
+        directApproval: directApproval(env),
+        workNotices: enabled(env),
+      })
+    case 'return.ics':
+      return calendar(data, user, id())
+    case 'hr/choices':
+      return Response.json(choices(data, id()))
+    default:
+      throw new Fault(404, '接口不存在。')
+  }
+}
+// ZZ test organization only. All business requests execute in Workers and D1.
+function protect(response) {
+  const h = new Headers()
+  for (const key of [
+    'content-type',
+    'content-disposition',
+    'location',
+    'x-fleet-challenge',
+    'x-fleet-view',
+  ]) {
+    if (response.headers.has(key)) h.set(key, response.headers.get(key))
+  }
+  for (const item of response.headers.getSetCookie()) {
+    if (/^__Host-Fleet(?:Phone|Attempt)=/.test(item)) h.append('Set-Cookie', item)
+  }
+  h.set(
+    'Content-Security-Policy',
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+  )
+  h.set('X-Content-Type-Options', 'nosniff')
+  h.set('X-Frame-Options', 'DENY')
+  h.set('Referrer-Policy', 'no-referrer')
+  h.set('X-Robots-Tag', 'noindex, nofollow')
+  h.set('Cache-Control', 'private, no-store')
+  return new Response(response.body, { status: response.status, headers: h })
+}
+const error = (status, message) => protect(Response.json({ error: message }, { status }))
+
+export default {
+  async scheduled(_event, env) {
+    if (!validTenant(env)) return
+    const run = async (name, task) => {
+      let result = 'ok'
+      try {
+        await task()
+      } catch {
+        result = 'error'
+      }
+      await stmt(env.DB, 'INSERT OR REPLACE INTO jobs4 VALUES(?,?,?)', name, nowChina(), result).run()
+    }
+    await Promise.all([
+      run('oa', async () => {
+        await syncApprovals(env, true)
+        await verifyApproval(env)
+      }),
+      run('notice', () => notify(env)),
+    ])
+  },
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url)
+    if (
+      url.protocol !== 'https:' ||
+      url.port ||
+      !(
+        team(env)
+          ? [env.APP_HOST]
+          : ['fleet-worker.example.invalid', 'fleet-entry.example.invalid']
+      ).includes(url.hostname)
+    )
+      return error(403, '无效的入口。')
+    if (
+      req.method === 'GET' &&
+      (url.pathname === '/' ||
+        url.pathname === '/icons.svg' ||
+        /^\/assets\/[\w-]+\.(js|css)$/.test(url.pathname))
+    ) {
+      const file = url.pathname === '/' ? '/index.html' : url.pathname
+      return protect(await env.ASSETS.fetch(new Request(new URL(file, url.origin))))
+    }
+    const ready = !!(
+      env.DB &&
+      env.DING_SECRET &&
+      validTenant(env) &&
+      /^[a-f0-9]{64}$/.test(env.SESSION_KEY)
+    )
+    if (url.pathname === '/ready') {
+      const dbReady =
+        ready &&
+        !!(await row(
+          env.DB,
+          `SELECT id,maxAdvance,(SELECT method FROM schedule7 LIMIT 1),(SELECT retired FROM cars LIMIT 1),(SELECT plannedEnd FROM issues LIMIT 1),(SELECT nickname FROM sessions LIMIT 1) FROM policy WHERE id=1 AND (SELECT count(*) FROM sqlite_master WHERE name IN ('${directApproval(env) ? 'dispatch_guard7' : 'dispatch_requires_oa4'}','notices','directory','trip_oa_guard','driving_person4','jobs4','schedule7','extensions'))=8`
+        ).catch(() => null))
+      const directoryReady =
+        !team(env) ||
+        (dbReady &&
+          !!(await row(
+            env.DB,
+            'SELECT 1 ok WHERE EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=1) AND EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=0)'
+          ).catch(() => null)))
+      const serviceReady = dbReady && directoryReady && configured(env)
+      return protect(
+        Response.json(
+          {
+            version: 'cloud-9.4',
+            directApproval: directApproval(env),
+            ready: serviceReady,
+            oa: configured(env),
+            workNotices: enabled(env),
+            mode: team(env) ? 'team' : 'owner',
+            ...(team(env) ? { directoryReady, hrNotices: enabled(env) && dutyEnabled(env) } : {}),
+          },
+          { status: serviceReady ? 200 : 503 }
+        )
+      )
+    }
+    if (!ready) return error(503, '云端测试正在配置。')
+    if (
+      !['GET', 'POST'].includes(req.method) ||
+      url.search.length > 4096 ||
+      !(url.pathname.startsWith('/api/v1/') || url.pathname === '/ding/callback')
+    )
+      return error(404, '接口不存在。')
+    try {
+      return protect(await authorize(req, env, url, (user) => business(req, url, user, env, ctx)))
+    } catch (e) {
+      if (e instanceof Fault) return error(e.status, e.message)
+      return error(503, '云端服务暂不可用，请稍后核对记录。')
+    }
+  },
+}

@@ -1,0 +1,22 @@
+{
+  "name": "example-fleet-worker",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "FLEET_MODE": "owner", "WORK_NOTICES": "on" },
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": false },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "example-fleet-data",
+    "database_id": "00000000-0000-0000-0000-000000000000"
+  }],
+  "assets": {
+    "directory": "../../frontend/dist-cloud",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  }
+}

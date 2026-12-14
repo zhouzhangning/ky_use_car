@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fleetdesk.notification.ReminderMapper">
+  <!-- Only the current stage is published when the service resumes after an outage. -->
+  <update id="publish">
+    UPDATE reminder r JOIN booking b ON b.id=r.booking_id
+       SET r.status=CASE
+             WHEN b.state &lt;&gt; 'out' OR b.rev &lt;&gt; r.rev THEN 'cancelled'
+             WHEN r.phase='soon' AND b.end_at &lt;= #{now} THEN 'cancelled'
+             WHEN r.phase='due' AND b.end_at &lt; #{now} THEN 'cancelled'
+             ELSE 'published' END,
+           r.published=#{now}
+     WHERE r.status='pending' AND r.due_at &lt;= #{now}
+  </update>
+</mapper>

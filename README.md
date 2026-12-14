@@ -1,0 +1,52 @@
+# 钉钉公务用车调度系统
+
+当前源码版本为 **cloud-9.4**。云端版使用 Vue 3、TypeScript、Cloudflare Workers 和 D1。仓库同时保留早期 Java 扫码版及其独立数据库脚本。
+
+## 用车流程
+
+- 员工申请公司车、自用车或其它用车，可填写备注，系统按出发时间识别补申请。
+- 公司车由 HR 派车、改派、取消和确认收车。员工可选填停放、充电等还车信息。自用车与其它用车审批后留档。
+- 员工查看车辆空闲情况，HR 处理排期、故障、保养、延期、归还提醒与统计导出。个人和 HR 视图分开。
+- 信息大屏支持 7、15、31 天排期，以及按人员、车辆查看历史用车。
+
+[cloud-9 实施记录](deploy/cloudflare/cloud9.md) · [云端配置](deploy/cloudflare/README.md) · [团队试点](deploy/pilot/README.md)
+
+## 本地构建与验证
+
+以下命令在仓库根目录运行，使用 Node.js 24 和 npm。先安装两组锁定依赖。云端界面使用 `dist-cloud`，手机会话测试还需要单独构建 `dist-phone`。
+
+```sh
+npm ci --prefix frontend --ignore-scripts
+npm ci --prefix deploy/cloudflare --ignore-scripts
+npm --prefix frontend run build:cloud
+npm --prefix frontend run build -- --mode phone --outDir dist-phone --emptyOutDir
+npm --prefix deploy/cloudflare run check
+node qa/pilot-config6.mjs
+node qa/booking-time.mjs
+node qa/phone-session.mjs
+node qa/worker.mjs
+```
+
+完整回归还使用 Playwright 和 Chrome。默认浏览器路径为 Windows 的 Chrome 安装路径，其它路径可通过 `CHROME_PATH` 指定。下列命令将浏览器测试依赖、截图和临时文件放在仓库的同级目录。
+
+```sh
+node -e "for (const dir of ['../.qa','../.cache']) require('node:fs').mkdirSync(dir,{recursive:true})"
+npm install --prefix ../.qa --no-save --ignore-scripts playwright@1.62.1
+node qa/regression.mjs
+```
+
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `frontend/` | 员工端、HR 管理、排期日历和大屏 |
+| `deploy/cloudflare/` | 云端接口、调度、审批、通知、报表及 D1 脚本 |
+| `deploy/pages/` | 可选的 Pages 入口及 Worker 服务绑定 |
+| `deploy/pilot/` | 团队配置示例与离线检查 |
+| `backend/` | Java 扫码版、MyBatis 映射、数据库迁移与单元测试 |
+| `deploy/phone/`、`deploy/windows/` | 早期手机联调与 Windows 启动程序 |
+| `qa/` | 隔离测试、界面检查及回归入口 |
+
+## 部署说明
+
+公开仓库使用示例组织、应用、流程、域名及数据库标识。未包含真实密钥、成员清单、业务数据、私有部署记录或本机运行包。示例配置不能直接登录原测试环境。使用独立组织部署时，请按[团队配置说明](deploy/pilot/README.md)生成私有配置。原 Java 扫码版的打包脚本还需要本地运行时与数据库发行文件。

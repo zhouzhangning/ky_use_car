@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fleetdesk.report.Queries">
+  <sql id="base">SELECT b.*,v.plate FROM booking b LEFT JOIN vehicle v ON b.car=v.id</sql>
+  <sql id="active">
+    ((b.state IN ('booked','pending') AND b.end_at &gt; #{now}) OR b.state IN ('out','returning'))
+  </sql>
+  <select id="timeline" resultType="com.fleetdesk.booking.Trip">
+    <include refid="base"/>
+    WHERE <include refid="active"/>
+       OR (b.state='done' AND b.picked &lt; #{until} AND b.finished &gt; #{from})
+    ORDER BY b.start_at,b.id
+  </select>
+  <select id="mine" resultType="com.fleetdesk.booking.Trip">
+    <include refid="base"/>
+    WHERE b.uid=#{uid} AND (<include refid="active"/>
+        OR b.id IN (SELECT id FROM (SELECT id FROM booking WHERE uid=#{uid} ORDER BY id DESC LIMIT 50) m))
+    ORDER BY b.id DESC
+  </select>
+  <select id="alerts" resultType="com.fleetdesk.booking.Trip">
+    <include refid="base"/>
+    WHERE b.state='out' AND b.end_at &lt;= #{threshold}
+      <if test="uid != null">AND b.uid=#{uid}</if>
+    ORDER BY b.end_at, b.id
+  </select>
+  <select id="incidents" resultType="com.fleetdesk.booking.Incident">
+    SELECT i.*,v.plate FROM incident i JOIN vehicle v ON i.car=v.id
+    <choose>
+      <when test="from != null">
+        WHERE i.opened &lt; #{until} AND (i.closed IS NULL OR i.closed &gt; #{from})
+      </when>
+      <otherwise>
+        WHERE i.closed IS NULL OR i.id IN (
+          SELECT id FROM (SELECT id FROM incident WHERE closed IS NOT NULL ORDER BY id DESC LIMIT 50) latest)
+      </otherwise>
+    </choose>
+    ORDER BY i.closed IS NOT NULL,i.id DESC
+  </select>
+  <!-- The screen, summaries and downloads use one query and the same snapshot. -->
+  <select id="filtered" resultType="com.fleetdesk.booking.Trip">
+    <include refid="base"/>
+    <where>
+      <if test="from != null">AND b.start_at &gt;= #{from}</if>
+      <if test="until != null">AND b.start_at &lt; #{until}</if>
+      <if test="car != null">AND b.car=#{car}</if>
+      <if test="search != ''">
+        AND (INSTR(b.person,#{search}) OR INSTR(b.purpose,#{search}) OR CAST(b.id AS CHAR)=#{search}
+          OR CONCAT('YC',LPAD(b.id,GREATEST(5,CHAR_LENGTH(b.id)),'0'))=UPPER(#{search}))
+      </if>
+      <if test="state != ''">
+        AND (CASE WHEN b.state IN ('pending','booked') AND b.end_at &lt;= #{now} THEN 'expired'
+                  WHEN b.state='out' AND b.end_at &lt; #{now} THEN 'late'
+                  ELSE b.state END)=#{state}
+      </if>
+    </where>
+    ORDER BY b.start_at DESC,b.id DESC
+  </select>
+</mapper>

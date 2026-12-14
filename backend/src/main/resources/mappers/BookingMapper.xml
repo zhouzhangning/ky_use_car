@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fleetdesk.booking.BookingMapper">
+  <update id="update">
+    UPDATE booking
+       SET start_at=#{startAt}, end_at=#{endAt}, car=#{car}, state=#{state},
+           manager=#{manager}, assigned=#{assigned}, picked=#{picked}, finished=#{finished},
+           checked=#{checked}, validator=#{validator}, note=#{note}, rev=rev+1
+     WHERE id=#{id} AND rev=#{rev}
+  </update>
+
+  <!-- For writes the vehicle row is already locked, even if this query returns no rows.
+       Decisions use a current read. Read-only previews are never an authorization. -->
+  <select id="overlaps" resultType="com.fleetdesk.booking.Trip" useCache="false">
+    SELECT id,state,start_at,end_at FROM booking
+     WHERE car=#{car} AND id &lt;&gt; #{skip} AND (
+       state='returning'
+       OR (state='out' AND (#{pickup} OR end_at &lt;= #{now}))
+       OR (state IN ('booked','out') AND end_at &gt; #{now}
+           AND start_at &lt; #{end} AND end_at &gt; #{start})
+     )
+     ORDER BY id
+     <if test="locking">FOR UPDATE</if>
+  </select>
+</mapper>
