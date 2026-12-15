@@ -8,6 +8,42 @@ const zz = {
 export const team = (env) => env.FLEET_MODE === 'team'
 export const directApproval = (env) => team(env) && env.APPROVAL_MODE === 'hr'
 export const dingId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s)
+export const automatic = (env) => team(env) && env.TEAM_ACCESS !== undefined
+const departmentId = (n) => Number.isSafeInteger(n) && n > 0
+function validAccess(a) {
+  const list = (xs, valid) => Array.isArray(xs) && xs.every(valid) && new Set(xs).size === xs.length
+  const mapping = (m, valid) =>
+    m &&
+    typeof m === 'object' &&
+    !Array.isArray(m) &&
+    Object.entries(m).every(([k, v]) => dingId(k) && valid(v))
+  return !!(
+    a &&
+    Object.keys(a).every((k) =>
+      [
+        'admins',
+        'hr',
+        'allStaff',
+        'departments',
+        'users',
+        'departmentByUser',
+        'reviewerByUser',
+        'fixedReviewer',
+      ].includes(k)
+    ) &&
+    list(a.admins, dingId) &&
+    a.admins.length &&
+    list(a.hr, dingId) &&
+    list(a.users, dingId) &&
+    list(a.departments, departmentId) &&
+    typeof a.allStaff === 'boolean' &&
+    (a.allStaff ? !(a.users.length || a.departments.length) : a.users.length || a.departments.length) &&
+    mapping(a.departmentByUser, departmentId) &&
+    mapping(a.reviewerByUser, dingId) &&
+    Object.entries(a.reviewerByUser).every(([id, reviewer]) => id !== reviewer) &&
+    (a.fixedReviewer === '' || dingId(a.fixedReviewer))
+  )
+}
 export function settings(env) {
   if (!team(env)) return zz
   return {
@@ -26,7 +62,9 @@ export function validTenant(env) {
     dingId(s.clientId) &&
     s.corpId !== zz.corpId &&
     s.clientId !== zz.clientId &&
-    /^PROC-[A-Za-z0-9_-]+$/.test(s.processCode || '') &&
+    (!automatic(env) || validAccess(env.TEAM_ACCESS)) &&
+    ((directApproval(env) && s.processCode === '') ||
+      /^PROC-[A-Za-z0-9_-]+$/.test(s.processCode || '')) &&
     s.processCode !== zz.processCode &&
     /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(env.APP_HOST || '') &&
     env.APP_HOST !== 'fleet-entry.example.invalid' &&
@@ -50,18 +88,37 @@ export function displayNames(user, rows) {
 }
 export async function identify(env, fingerprint) {
   if (!team(env)) return fingerprint === env.OWNER_HASH ? actor : null
-  return row(env.DB, 'SELECT uid AS id,rev FROM directory WHERE active=1 AND login_hash=?', fingerprint)
+  return row(
+    env.DB,
+    `SELECT uid AS id,rev FROM directory WHERE active=1 AND login_hash=?
+    AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_sync')`,
+    fingerprint
+  )
 }
 export async function current(env, session) {
   if (!session) return null
   if (!team(env)) return session.nickname ? { ...actor, name: session.nickname } : null
   const u = await row(
     env.DB,
-    `SELECT d.uid AS id,d.display_name AS name,d.hr,d.rev FROM user_sessions us
-     JOIN directory d ON us.uid=d.uid AND us.rev=d.rev WHERE us.session=? AND d.active=1`,
+    `SELECT d.uid AS id,d.display_name AS name,d.hr,d.rev,d.ding,d.department,d.reviewer${automatic(env) ? ',m.managed' : ''}
+     FROM user_sessions us JOIN directory d ON us.uid=d.uid AND us.rev=d.rev
+     ${automatic(env) ? 'JOIN member_sync m ON m.uid=d.uid' : ''}
+     WHERE us.session=? AND d.active=1
+     ${automatic(env) ? '' : "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_sync')"}`,
     session.id
   )
-  return u ? { ...u, hr: !!u.hr } : null
+  if (!u) return null
+  const result = { id: u.id, name: u.name, rev: u.rev, hr: !!u.hr }
+  if (automatic(env)) {
+    const a = env.TEAM_ACCESS
+    const admin = a.admins.includes(u.ding)
+    if (admin !== !!u.managed) return null
+    if (!admin && !a.allStaff && !a.users.includes(u.ding) && !a.departments.includes(u.department))
+      return null
+    result.admin = admin && !!u.hr
+    result.needsReviewer = !directApproval(env) && !(u.hr && selfTemplate(env)) && !u.reviewer
+  }
+  return result
 }
 // Optional, independent team template. The directory is authoritative for HR membership.
 function selfTemplate(env) {
@@ -85,11 +142,7 @@ export async function identity(env, user) {
     user.id,
     user.rev
   )
-  check(
-    item && dingId(item.origin) && dingId(item.reviewer) && item.origin !== item.reviewer,
-    '审批人或部门未配置。',
-    409
-  )
+  check(item && dingId(item.origin), '人员信息已变化，请重新登录。', 409)
   if (directApproval(env))
     return { origin: item.origin, department: item.department, reviewer: 'HR', template: 'hr-dispatch' }
   if (user.hr && item.hr && env.HR_SELF_PROCESS_CODE) {
@@ -97,6 +150,11 @@ export async function identity(env, user) {
     check(own, 'HR 本人审批模板配置有误，请联系管理员。', 503)
     return { origin: item.origin, department: item.department, reviewer: item.origin, template: own }
   }
+  check(
+    dingId(item.reviewer) && item.origin !== item.reviewer,
+    '未匹配到有效审批人，请联系管理员核对钉钉直属主管和审批模板。',
+    409
+  )
   return { origin: item.origin, department: item.department, reviewer: item.reviewer, template }
 }
 export function bindIdentity(db, id, x) {

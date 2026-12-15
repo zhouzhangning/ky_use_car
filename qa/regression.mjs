@@ -8,6 +8,8 @@ const suites = [
   ['filing93'],
   ['filing93', '--handover'],
   ['worker'],
+  ['pilot-config6'],
+  ['team10'],
   ['budget5'],
   ['booking-time'],
   ['phone-session'],
@@ -15,6 +17,7 @@ const suites = [
   ['screen9'],
   ['screen9', '--mobile'],
   ['cloud4-ui'],
+  ['people10-ui'],
 ]
 const failed = []
 for (const [file, ...args] of suites) {

@@ -1,4 +1,6 @@
-# 云端版配置
+# 用车申请Plus · 云端版配置
+
+cloud-10.0 新团队请先读[自动登记与团队接入](../pilot/cloud10.md)。手工名单与自动登记请分别在独立的团队数据库中使用。
 
 [返回仓库首页](../../README.md) · [cloud-9 功能与验证](cloud9.md) · [Pages 入口](../pages/README.md)
 

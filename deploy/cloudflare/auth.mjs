@@ -1,5 +1,6 @@
 import { check, hash, random, bytes, hex, row, stmt } from './common.mjs'
-import { settings, team, identify, current } from './identity.mjs'
+import { settings, team, identify, current, automatic } from './identity.mjs'
+import { enroll } from './people.mjs'
 const loginCookie = '__Host-FleetPhone',
   guestCookie = '__Host-FleetAttempt'
 const cookie = (name, value, ttl) =>
@@ -74,9 +75,11 @@ async function profile(env, code) {
   })
   if (!response) return 'profile'
   if (!response.ok) return 'info'
-  const { openId: open, nick, name } = await response.json()
+  const { openId: open, nick, name, unionId } = await response.json()
   if (!open || typeof open !== 'string' || open.length > 256) return 'info'
-  const member = await identify(env, await hash([corpId, clientId, open].join('\n')))
+  const fingerprint = await hash([corpId, clientId, open].join('\n'))
+  if (automatic(env)) return enroll(env, fingerprint, unionId)
+  const member = await identify(env, fingerprint)
   if (!member) return 'owner'
   if (team(env)) return member
   const nickname = [nick, name].find(
@@ -185,7 +188,13 @@ async function config(req, env, s, actor) {
       accounts: {},
       user: s ? actor : null,
       csrf: await csrf(env, id),
-      ding: { corpId, clientId, scan: true, test: !team(env) },
+      ding: {
+        corpId,
+        clientId,
+        scan: true,
+        test: !team(env),
+        ...(automatic(env) ? { automatic: true } : {}),
+      },
     },
     { headers: h }
   )

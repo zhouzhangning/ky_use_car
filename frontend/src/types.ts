@@ -2,6 +2,8 @@ export interface Actor {
   id: string
   name: string
   hr: boolean
+  admin?: boolean
+  needsReviewer?: boolean
   rev: number
 }
 export interface Config {
@@ -10,7 +12,7 @@ export interface Config {
   user: Actor | null
   accounts: Record<string, string>
   csrf: string
-  ding: { corpId: string; clientId: string; test: boolean; scan: boolean } | null
+  ding: { corpId: string; clientId: string; test: boolean; scan: boolean; automatic?: boolean } | null
 }
 export interface Trip {
   filingReview?: boolean

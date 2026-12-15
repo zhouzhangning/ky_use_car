@@ -209,7 +209,7 @@ export async function snapshot(db, now, all = false, options = {}) {
     stmt(
       db,
       archive
-        ? 'SELECT ' + historyFields + ' FROM events ORDER BY seq DESC LIMIT 30'
+        ? 'SELECT ' + historyFields + " FROM events WHERE action<>'member' ORDER BY seq DESC LIMIT 30"
         : 'SELECT 1 WHERE 0'
     ),
   ])

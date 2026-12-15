@@ -28,6 +28,16 @@ const sample = {
   })),
 }
 const { worker, pages: configuration, sql } = await prepare(sample)
+await prepare({
+  ...sample,
+  approvalMode: 'hr',
+  processCode: '',
+  hrSelfProcessCode: '',
+  members: sample.members.map((m) => ({ ...m, reviewer: '' })),
+})
+await assert.rejects(
+  prepare({ ...sample, members: sample.members.map((m) => ({ ...m, reviewer: '' })) })
+)
 assert.equal(worker.vars.FLEET_MODE, 'team')
 assert.equal(worker.workers_dev, false)
 assert.equal(worker.vars.HR_NOTICES, 'on')

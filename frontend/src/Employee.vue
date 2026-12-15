@@ -2,7 +2,7 @@
 import { requestId } from './mobile'
 import { computed, watch, ref } from 'vue'
 import { application, chooseDuration, chooseStart, timeCaption, timeProblem } from './bookingTime'
-import { b, state, navigate, draft, focus, show, submit, fail } from './store'
+import { b, cfg, state, navigate, draft, focus, show, submit, fail } from './store'
 import { dayName, time, indexOfDay, dayShift, shortDate, ongoing, message } from './format'
 import TripCard from './TripCard.vue'
 import Timeline from './Timeline.vue'
@@ -123,7 +123,7 @@ watch(
 )
 async function apply() {
   const d = draft.value
-  if (state.busy || problem.value || reached.value) return
+  if (state.busy || problem.value || reached.value || b.user.needsReviewer) return
   if (purpose.value.length > limit.value) {
     formError.value = '备注过长，请缩短到 ' + limit.value + ' 字以内。'
     return
@@ -147,7 +147,8 @@ async function apply() {
       <p>
         {{
           state.tab === 'mine'
-            ? '进行中的申请和最近 50 笔记录'
+            ? '进行中的申请和最近 50 笔记录' +
+              (cfg?.ding?.automatic ? ' · 用车号 ' + b.user.id.slice(0, 8) : '')
             : b.approvalRequired && !company
               ? '审批通过即留档，无需派车和收车。'
               : retro
@@ -354,7 +355,13 @@ async function apply() {
         :placeholder="b.approvalRequired ? '可说明目的地或出行安排' : '例如，前往客户现场验收设备'"
       />
       <p v-if="formError" class="warn" role="alert">{{ formError }}</p>
-      <button class="wide primary" :disabled="state.busy || !!problem || reached">
+      <p v-if="b.user.needsReviewer" class="warn" role="alert">
+        尚未匹配审批人，请联系管理员核对钉钉直属主管及审批模板。
+      </p>
+      <button
+        class="wide primary"
+        :disabled="state.busy || !!problem || reached || b.user.needsReviewer"
+      >
         {{
           state.busy
             ? '正在提交…'

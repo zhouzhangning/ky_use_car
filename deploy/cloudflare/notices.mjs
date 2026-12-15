@@ -57,11 +57,11 @@ async function ding(env, method, body) {
 }
 const fmt = (s) => s.slice(5).replace('T', ' ')
 function message(n, t, now) {
-  if (n.phase === 'test' && !n.trip) return '公务用车调度 · 工作通知测试\n仅验证本人通知通道，无需操作。'
+  if (n.phase === 'test' && !n.trip) return '用车申请Plus · 工作通知测试\n仅验证当前账号通知通道，无需操作。'
   if (n.phase === 'hrissue')
-    return t ? '公务用车调度 · ' + t.plate + ' 有新的异常上报，请核实车辆并协调相关预约。' : null
+    return t ? '用车申请Plus · ' + t.plate + ' 有新的异常上报，请核实车辆并协调相关预约。' : null
   if (!t || (!isDuty(n.phase) && n.uid !== t.uid) || t.rev !== n.rev) return null
-  const prefix = '公务用车调度 · YC' + String(t.id).padStart(5, '0') + '\n'
+  const prefix = '用车申请Plus · YC' + String(t.id).padStart(5, '0') + '\n'
   if (n.phase === 'manual') {
     if (!['booked', 'out'].includes(t.state) || (t.barrier && t.start <= now)) return null
     return (

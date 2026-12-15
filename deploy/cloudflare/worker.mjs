@@ -1,6 +1,7 @@
 import { enabled, notify } from './notices.mjs'
 import { dutyEnabled } from './dispatch-notices.mjs'
-import { displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
+import { automatic, displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
+import { manage, members, requireDuty, syncMembers } from './people.mjs'
 import { authorize } from './auth.mjs'
 import {
   configured,
@@ -20,6 +21,8 @@ async function business(req, url, user, env, ctx) {
     q = url.searchParams,
     now = nowChina()
   if (req.method === 'POST') {
+    if (route === 'hr/people' && !url.search)
+      return Response.json(await manage(env, user, await body(req)))
     if (route === 'hr/reconcile' && !url.search) {
       check(user.hr, '仅限 HR 操作。', 403)
       const c = await body(req)
@@ -29,6 +32,7 @@ async function business(req, url, user, env, ctx) {
     check(route === 'commands' && !url.search, '操作不存在。', 404)
     const c = await body(req)
     if (c.action === 'apply') check(configured(env), '钉钉审批尚未就绪，暂不能申请。', 503)
+    if (c.action === 'apply' && automatic(env)) await requireDuty(env)
     const result = await command(
       db,
       user,
@@ -41,8 +45,9 @@ async function business(req, url, user, env, ctx) {
       c.action === 'apply' && !directApproval(env) ? await launch(env, user, result.id) : result
     )
   }
-  if (q.get('scope') === 'personal') user = { ...user, hr: false }
+  if (q.get('scope') === 'personal') user = { ...user, hr: false, admin: false }
   if (route.startsWith('hr/')) check(user.hr, '无权操作。', 403)
+  if (route === 'hr/people') return Response.json(await members(env, user, q))
   const id = () => number(q.get('id'))
   if (route === 'hr/vehicle') {
     const before = q.get('before')
@@ -156,6 +161,8 @@ export default {
       }
       await stmt(env.DB, 'INSERT OR REPLACE INTO jobs4 VALUES(?,?,?)', name, nowChina(), result).run()
     }
+    // Invalidate departed recipients before the notification job checks its queue.
+    if (automatic(env)) await run('directory', () => syncMembers(env))
     await Promise.all([
       run('oa', async () => {
         await syncApprovals(env, true)
@@ -198,18 +205,30 @@ export default {
           env.DB,
           `SELECT id,maxAdvance,(SELECT method FROM schedule7 LIMIT 1),(SELECT retired FROM cars LIMIT 1),(SELECT plannedEnd FROM issues LIMIT 1),(SELECT nickname FROM sessions LIMIT 1) FROM policy WHERE id=1 AND (SELECT count(*) FROM sqlite_master WHERE name IN ('${directApproval(env) ? 'dispatch_guard7' : 'dispatch_requires_oa4'}','notices','directory','trip_oa_guard','driving_person4','jobs4','schedule7','extensions'))=8`
         ).catch(() => null))
-      const directoryReady =
-        !team(env) ||
-        (dbReady &&
-          !!(await row(
-            env.DB,
-            'SELECT 1 ok WHERE EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=1) AND EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=0)'
-          ).catch(() => null)))
-      const serviceReady = dbReady && directoryReady && configured(env)
+      const auto = automatic(env)
+      const intake =
+        auto &&
+        dbReady &&
+        (await row(
+          env.DB,
+          `SELECT EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=1) duty
+          WHERE NOT EXISTS(SELECT 1 FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
+          AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_identity10')`
+        ).catch(() => null))
+      const directoryReady = auto
+        ? !!intake?.duty
+        : !team(env) ||
+          (dbReady &&
+            !!(await row(
+              env.DB,
+              "SELECT 1 ok WHERE NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_sync') AND EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=1) AND EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=0)"
+            ).catch(() => null)))
+      const serviceReady = dbReady && (auto ? !!intake : directoryReady) && configured(env)
       return protect(
         Response.json(
           {
-            version: 'cloud-9.4',
+            version: 'cloud-10.0',
+            ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
             oa: configured(env),

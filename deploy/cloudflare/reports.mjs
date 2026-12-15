@@ -268,7 +268,7 @@ export function calendar(d, user, id) {
       'DTSTAMP:' + z(Date.now()),
       'DTSTART:' + z(time),
       'DTEND:' + z(time + 600000),
-      'SUMMARY:公务用车还车提醒',
+      'SUMMARY:用车申请Plus · 还车提醒',
       'BEGIN:VALARM',
       'TRIGGER:-PT' + d.policy.lead + 'M',
       'ACTION:DISPLAY',

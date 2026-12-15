@@ -383,7 +383,7 @@ onBeforeUnmount(() => {
         <div class="headbar">
           <div class="brand">
             <span class="mark"><Icon name="CarFront" /></span>
-            公务用车
+            用车申请Plus
           </div>
           <div class="sections">
             <button :aria-pressed="!history" @click="goHistory(false)">预约排期</button>

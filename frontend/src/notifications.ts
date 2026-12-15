@@ -25,7 +25,7 @@ export async function toggle() {
   notify(b.reminders)
 }
 export function notify(items: Alert[]) {
-  document.title = items.length ? '(' + items.length + ') 还车提醒 · 公务用车' : '公务用车'
+  document.title = items.length ? '(' + items.length + ') 还车提醒 · 用车申请Plus' : '用车申请Plus'
   try {
     enabled.value =
       supported() && Notification.permission === 'granted' && localStorage.getItem(preference()) === 'on'
@@ -40,7 +40,7 @@ export function notify(items: Alert[]) {
       const key = preference() + ':' + r.id
       const label = r.end + ':' + (r.phase === 'soon' ? 'soon' : 'due')
       if (localStorage.getItem(key) === label) continue
-      const win = new Notification(r.mine ? '公务用车 · 还车提醒' : '公务用车 · 调度提醒', {
+      const win = new Notification(r.mine ? '用车申请Plus · 还车提醒' : '用车申请Plus · 调度提醒', {
         tag: key,
         body:
           dueText(r) +

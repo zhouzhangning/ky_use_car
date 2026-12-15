@@ -1,0 +1,25 @@
+{
+  "worker": "",
+  "pages": "",
+  "host": "",
+  "database": "",
+  "databaseId": "",
+  "corpId": "",
+  "clientId": "",
+  "agentId": 0,
+  "processCode": "",
+  "hrSelfProcessCode": "",
+  "approvalMode": "oa",
+  "workNotices": false,
+  "hrNotices": false,
+  "enrollment": {
+    "admins": [],
+    "hr": [],
+    "allStaff": false,
+    "departments": [],
+    "users": [],
+    "departmentByUser": {},
+    "reviewerByUser": {},
+    "fixedReviewer": ""
+  }
+}

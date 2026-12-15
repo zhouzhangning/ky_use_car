@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import VehicleStrip from './VehicleStrip.vue'
+import People from './People.vue'
+import { ref } from 'vue'
 import { b, show } from './store'
 import { num, full, verbs } from './format'
+const people = ref(false)
 </script>
 <template>
   <div class="title">
@@ -39,6 +42,12 @@ import { num, full, verbs } from './format'
       <button class="text" @click="show('alerts')">通知设置</button>
       <button class="soft" @click="show('policy')">修改规则</button>
     </div>
+  </div>
+  <div v-if="b.user.admin" class="panel rules-row member-entry">
+    <b>人员与权限</b>
+    <span>钉钉首次登录自动登记</span>
+    <div class="actions"><button class="soft" @click="people = true">管理人员</button></div>
+    <People v-if="people" @close="people = false" />
   </div>
   <div class="tiles"><VehicleStrip /></div>
   <details v-if="b.retired?.length" class="panel" style="padding: 14px; margin-top: 12px">

@@ -35,9 +35,9 @@ export async function start() {
     cfg.value = { ...c, user: null }
     if (c.mode !== 'demo' && sessionStorage.getItem('fleet-explicit-logout')) return
     const org = new URLSearchParams(location.search).get('corpid')
-    if (org && org !== c.ding.corpId) throw new Error('请切换到正确的钉钉组织后再打开公务用车。')
+    if (org && org !== c.ding.corpId) throw new Error('请切换到正确的钉钉组织后再打开用车申请Plus。')
     if (c.mode !== 'demo' && !/DingTalk/i.test(navigator.userAgent))
-      throw new Error('请从所属组织的钉钉工作台打开公务用车。')
+      throw new Error('请从所属组织的钉钉工作台打开用车申请Plus。')
     let timer = 0
     let code: string
     if (c.mode === 'demo') {

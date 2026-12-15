@@ -17,7 +17,7 @@ export async function prepare(input) {
   const a = input
   const schema = JSON.parse(await readFile(resolve(here, 'config.example.json'), 'utf8'))
   requireValid(
-    Object.keys(a).every((k) => Object.hasOwn(schema, k)),
+    Object.keys(a).every((k) => k === 'enrollment' || Object.hasOwn(schema, k)),
     '配置含有未知字段，请勿在本文件中填写任何密钥。'
   )
   requireValid(
@@ -55,12 +55,17 @@ export async function prepare(input) {
     WORK_NOTICES: a.workNotices ? 'on' : 'off',
     HR_NOTICES: a.hrNotices ? 'on' : 'off',
   }
+  const automatic = Object.hasOwn(a, 'enrollment')
+  if (automatic) {
+    requireValid(a.enrollment && !Object.hasOwn(a, 'members'), '自动登记不能混用手工名单。')
+    vars.TEAM_ACCESS = a.enrollment
+  }
   requireValid(
     validTenant(vars) &&
       Number.isSafeInteger(a.agentId) &&
       a.agentId > 0 &&
       a.agentId !== settings({}).agentId,
-    '请核实独立组织、应用、主机和审批模板。'
+    '请核实独立组织、应用、主机、审批模板、管理员和准入范围。'
   )
   if (a.hrSelfProcessCode) {
     requireValid(
@@ -70,16 +75,18 @@ export async function prepare(input) {
     )
     vars.HR_SELF_PROCESS_CODE = a.hrSelfProcessCode
   }
-  const users = a.members
+  const users = automatic ? [] : a.members
   requireValid(
-    Array.isArray(users) && users.some((u) => u.hr === true) && users.some((u) => u.hr === false),
+    automatic ||
+      (Array.isArray(users) && users.some((u) => u.hr === true) && users.some((u) => u.hr === false)),
     '试点至少要有一名 HR 和一名员工。'
   )
   const inserts = []
   for (const [i, m] of users.entries()) {
     requireValid(
       Object.keys(m).every((k) => Object.hasOwn(schema.members[0], k)) &&
-        [m.uid, m.ding, m.reviewer].every((x) => dingId(x)) &&
+        [m.uid, m.ding].every((x) => dingId(x)) &&
+        (dingId(m.reviewer) || (vars.APPROVAL_MODE === 'hr' && m.reviewer === '')) &&
         m.uid !== 'scan-owner' &&
         m.uid !== 'ding-oa' &&
         m.reviewer !== m.ding &&
@@ -136,9 +143,11 @@ BEGIN
   SELECT RAISE(ABORT,'member login cannot be reassigned');
 END;
 ` +
-    'INSERT INTO directory(uid,login_hash,display_name,ding,department,reviewer,hr) VALUES\n' +
-    inserts.join(',\n') +
-    ';\n'
+    (automatic
+      ? await readFile(resolve(here, 'enrollment.sql'), 'utf8')
+      : 'INSERT INTO directory(uid,login_hash,display_name,ding,department,reviewer,hr) VALUES\n' +
+        inserts.join(',\n') +
+        ';\n')
   return { worker, pages, sql }
 }
 async function main() {
@@ -154,7 +163,11 @@ async function main() {
     ['members.sql', sql],
   ])
     await writeFile(resolve(folder, name), body, { flag: 'wx', mode: 0o600 })
-  console.log('已生成独立配置与名单，共 ' + src.members.length + ' 人。尚未连接或发布到云端。')
+  console.log(
+    (src.enrollment
+      ? '已生成首次登录自动登记配置。'
+      : '已生成独立配置与名单，共 ' + src.members.length + ' 人。') + '尚未连接或发布到云端。'
+  )
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   main().catch((e) => {
