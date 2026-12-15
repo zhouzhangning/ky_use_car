@@ -4,6 +4,7 @@ import type { CommandData, Config } from './types'
 const phone = import.meta.env.MODE === 'phone' || import.meta.env.MODE === 'cloud'
 const request = phone ? phoneTransport() : window.fetch.bind(window)
 export const reconnect = ref(false)
+export const reconnectMessage = ref('')
 const key = 'fleet5-user'
 const routes: Record<string, string> = {
   '#hr': 'zhou',
@@ -62,11 +63,12 @@ async function response(path: string, data?: CommandData) {
     clearTimeout(timer)
   }
   if (!res.ok) {
+    const error = await res.json().catch(() => ({}))
     if (res.status === 401 && !path.endsWith('login')) {
+      reconnectMessage.value = path === 'commands' && data?.action === 'apply' ? error.error || '' : ''
       if (phone) reconnect.value = true
       else location.reload()
     }
-    const error = await res.json().catch(() => ({}))
     throw new Error(error.error || '操作失败，请刷新后核对。')
   }
   return res

@@ -13,6 +13,7 @@ interface Person {
   hr: boolean
   active: boolean
   admin: boolean
+  needsSync?: boolean
   checked: number
   issue: string
   approval: string
@@ -130,7 +131,19 @@ onMounted(() => search())
         <article v-for="p in list" :key="p.id">
           <div class="person-name">
             <strong>{{ p.name }}</strong>
-            <small>{{ !p.active ? '已停用' : p.admin ? '系统管理员' : p.hr ? 'HR' : '员工' }}</small>
+            <small>
+              {{
+                !p.active
+                  ? '已停用'
+                  : p.needsSync
+                    ? '待同步'
+                    : p.admin
+                      ? '系统管理员'
+                      : p.hr
+                        ? 'HR'
+                        : '员工'
+              }}
+            </small>
           </div>
           <small>部门 {{ p.department }} · 用车号 {{ p.id.slice(0, 8) }}</small>
           <small>{{ p.approval }} · {{ stamp(p.checked) }} 核验</small>
@@ -139,7 +152,7 @@ onMounted(() => search())
             <button type="button" class="text" :disabled="state.busy" @click="act(p, 'sync')">
               同步
             </button>
-            <template v-if="!p.admin && p.id !== b.user.id">
+            <template v-if="!p.admin && !p.needsSync && p.id !== b.user.id">
               <button
                 type="button"
                 class="soft"

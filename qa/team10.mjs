@@ -73,6 +73,14 @@ const patches = {
 }
 let approver = 'chief'
 const receipts = new Map()
+const mock = {
+  sent: [],
+  failure: '',
+  async beforePoll() {},
+  reviewer: (id) => {
+    approver = id
+  },
+}
 global.fetch = async (url, init) => {
   const path = new URL(url)
   const req = init.body ? JSON.parse(init.body) : {}
@@ -115,13 +123,24 @@ global.fetch = async (url, init) => {
         ...patches[id],
       })
     }
+    case '/topapi/message/corpconversation/asyncsend_v2':
+      mock.sent.push(req.userid_list)
+      return Response.json({ errcode: 0, task_id: mock.sent.length })
+    case '/topapi/message/corpconversation/getsendresult':
+      return Response.json({
+        errcode: 0,
+        send_result: { unread_user_id_list: [mock.sent[req.task_id - 1]] },
+      })
     case '/v1.0/workflow/processInstances': {
       if (init.method === 'POST') {
+        if (mock.failure === 'timeout') throw Error('mock timeout')
+        if (mock.failure === 'failed') return Response.json({ code: 'test.reject' }, { status: 400 })
         const instanceId = 'oa' + receipts.size
         receipts.set(instanceId, req)
         return Response.json({ instanceId })
       }
       const id = path.searchParams.get('processInstanceId')
+      await mock.beforePoll()
       return Response.json({
         result: {
           ...receipts.get(id),
@@ -186,7 +205,7 @@ const login = async (i, expected = '/') => {
   }
 }
 
-try {
+async function run() {
   const db = (env.DB = await mf.getD1Database('DB'))
   const source = (f) =>
     readFileSync(resolve(folder, f), 'utf8')
@@ -208,6 +227,12 @@ try {
   assert.equal((await ready()).ready, false)
   await script(config.sql)
   assert.equal((await ready()).bootstrap, true)
+  if (process.argv.includes('--release') || process.argv.includes('--login')) {
+    const suite = process.argv.includes('--login')
+      ? await import('./login101.mjs')
+      : await import('./release101.mjs')
+    return suite.run({ env, db, worker, login, site, patches, ready, apply, lookup, mock, receipts })
+  }
   for (const [id, code] of Object.entries({
     foreign: 'org',
     external: 'scope',
@@ -393,6 +418,9 @@ try {
   assert.equal((await row(db, 'SELECT car FROM trips WHERE id=?', ticket.id)).car, 1)
   assert.equal(receipts.size, before)
   console.log('PASS HR direct dispatch without an OA template or supervisor')
+}
+try {
+  await run()
 } finally {
   global.fetch = real
   await mf.dispose()

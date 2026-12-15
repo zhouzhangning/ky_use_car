@@ -61,6 +61,17 @@ export async function start() {
     c = await config()
     if (!c.user) throw new Error('未能建立登录会话，请重试。')
   }
+  // The same tab can reconnect with another account's cookie. Clear in-memory
+  // state as well as checking the owner of any saved draft below.
+  if (b.user && b.user.id !== c.user?.id) {
+    generation++
+    state.ready = false
+    state.focus = state.warning = ''
+    state.calendar = state.month = false
+    popup.value = undefined
+    draft.value = { ...initialTime(''), purpose: '', token: '' }
+    for (const key of Object.keys(b)) Reflect.deleteProperty(b, key)
+  }
   cfg.value = c
   if (!c.user) return
   state.tab = c.user.hr && (!phone || cloud) ? 'desk' : 'apply'

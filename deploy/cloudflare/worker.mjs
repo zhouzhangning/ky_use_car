@@ -1,7 +1,15 @@
 import { enabled, notify } from './notices.mjs'
 import { dutyEnabled } from './dispatch-notices.mjs'
 import { automatic, displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
-import { manage, members, requireDuty, syncMembers } from './people.mjs'
+import {
+  available,
+  manage,
+  members,
+  requireDuty,
+  syncMembers,
+  verifyApplicant,
+  verifyRetry,
+} from './people.mjs'
 import { authorize } from './auth.mjs'
 import {
   configured,
@@ -27,12 +35,26 @@ async function business(req, url, user, env, ctx) {
       check(user.hr, '仅限 HR 操作。', 403)
       const c = await body(req)
       check(c.scope !== 'personal', '仅限 HR 操作。', 403)
-      return Response.json(await reconcile(env, user, number(c.id), c.operation))
+      const trip = number(c.id)
+      if (c.operation === 'retry' && automatic(env)) await verifyRetry(env, trip)
+      return Response.json(await reconcile(env, user, trip, c.operation, c))
     }
     check(route === 'commands' && !url.search, '操作不存在。', 404)
     const c = await body(req)
     if (c.action === 'apply') check(configured(env), '钉钉审批尚未就绪，暂不能申请。', 503)
-    if (c.action === 'apply' && automatic(env)) await requireDuty(env)
+    if (c.action === 'apply' && automatic(env)) {
+      await requireDuty(env)
+      if (
+        !directApproval(env) &&
+        !(await row(
+          db,
+          'SELECT 1 ok FROM events WHERE uid=? AND token=?',
+          user.id,
+          typeof c.token === 'string' ? c.token : ''
+        ))
+      )
+        await verifyApplicant(env, user)
+    }
     const result = await command(
       db,
       user,
@@ -211,12 +233,12 @@ export default {
         dbReady &&
         (await row(
           env.DB,
-          `SELECT EXISTS(SELECT 1 FROM directory WHERE active=1 AND hr=1) duty
+          `SELECT 1 ok
           WHERE NOT EXISTS(SELECT 1 FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
           AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_identity10')`
         ).catch(() => null))
       const directoryReady = auto
-        ? !!intake?.duty
+        ? !!intake && !!(await available(env).catch(() => null))
         : !team(env) ||
           (dbReady &&
             !!(await row(
@@ -227,7 +249,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: 'cloud-10.0',
+            version: 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,

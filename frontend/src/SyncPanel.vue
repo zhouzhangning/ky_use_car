@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { api } from './api'
+import Modal from './Modal.vue'
 import { b, load, show } from './store'
 import { full, num, message } from './format'
 
 type Exception = {
+  rev: number
+  issue?: string
+  ticket?: string
   method?: string
   retro?: number
   id: number
@@ -22,9 +26,17 @@ type Review = {
 const data = ref<Review>(),
   error = ref(''),
   busy = ref(false)
+const closing = ref<Exception>()
+const reason = ref(''),
+  verified = ref(false)
+function openClose(t: Exception) {
+  error.value = reason.value = ''
+  verified.value = false
+  closing.value = t
+}
 let timer = 0
 async function refresh() {
-  if (document.hidden || busy.value) return
+  if (document.hidden || busy.value || closing.value) return
   try {
     data.value = await api<Review>('hr/review')
     error.value = ''
@@ -39,6 +51,11 @@ onMounted(() => {
 onUnmounted(() => window.clearInterval(timer))
 async function handle(id: number, operation: string) {
   if (busy.value) return
+  const t = closing.value
+  if (operation === 'close' && (!t?.issue || t.id !== id || !verified.value || !reason.value.trim())) {
+    error.value = '请填写核实原因并确认已核对原审批。'
+    return
+  }
   if (
     operation === 'dismiss' &&
     !window.confirm(
@@ -49,7 +66,19 @@ async function handle(id: number, operation: string) {
   if (operation === 'retry' && !window.confirm('确认原单未送达钉钉？将沿用原申请重新发起一次。')) return
   busy.value = true
   try {
-    await api('hr/reconcile', { id, operation })
+    await api('hr/reconcile', {
+      id,
+      operation,
+      ...(operation === 'close' && t?.issue
+        ? {
+            rev: t.rev,
+            issue: t.issue,
+            reason: reason.value.trim(),
+            confirmed: 1,
+          }
+        : {}),
+    })
+    closing.value = undefined
     await load()
     data.value = await api<Review>('hr/review')
     error.value = ''
@@ -66,7 +95,7 @@ async function handle(id: number, operation: string) {
       <h2>审批与通知</h2>
       <button class="text" :disabled="busy" @click="refresh">核查</button>
     </div>
-    <p class="warn" role="alert" v-if="error">{{ error }}</p>
+    <p class="warn" role="alert" v-if="error && !closing">{{ error }}</p>
     <template v-if="data">
       <small v-if="data.duty">HR 待办通知已开启</small>
       <small v-if="!data.jobs.length">等待首次定时同步</small>
@@ -96,7 +125,15 @@ async function handle(id: number, operation: string) {
           >
             重新查询
           </button>
-          <template v-else>
+          <button
+            v-if="t.status === 'review' && t.issue"
+            class="plain"
+            :disabled="busy"
+            @click="openClose(t)"
+          >
+            核实后关闭
+          </button>
+          <template v-if="t.status !== 'review'">
             <button class="plain" :disabled="busy" @click="handle(t.id, 'dismiss')">核对后关闭</button>
             <button
               v-if="
@@ -124,8 +161,52 @@ async function handle(id: number, operation: string) {
       </p>
     </template>
   </section>
+  <Modal
+    v-if="closing"
+    title="关闭本地异常申请"
+    :error="error"
+    @close="!busy && (closing = undefined)"
+    @submit="handle(closing.id, 'close')"
+  >
+    <div class="recap">
+      <b>{{ num(closing.id) }} · {{ closing.person }}</b>
+      <p>{{ closing.message }}</p>
+      <p v-if="closing.ticket">钉钉审批单号 {{ closing.ticket }}</p>
+    </div>
+    <p>
+      只关闭本地申请并释放该时段的占位，保留原审批记录。不会撤销或批准钉钉审批。请先核实没有派车，仍在审批中的单据请先在钉钉处理。
+    </p>
+    <label>
+      核实原因
+      <textarea
+        v-model="reason"
+        maxlength="300"
+        required
+        rows="3"
+        placeholder="说明核实结果及关闭原因"
+      />
+    </label>
+    <label class="verified">
+      <input type="checkbox" v-model="verified" required />
+      已核对原审批和车辆交接情况
+    </label>
+    <button class="wide primary" :disabled="busy || !verified || !reason.trim()">
+      确认关闭本地申请
+    </button>
+  </Modal>
 </template>
 <style scoped>
+.verified {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.verified input {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 0;
+}
 .sync-line {
   padding: 6px 0;
   flex-wrap: wrap;

@@ -1,6 +1,13 @@
 import { retro, occupiedFrom, filingOverlap } from './schedule.mjs'
-import { settings, team, dingId, approvalIdentity, memberMatches } from './identity.mjs'
-import { check, stmt, row, nowChina, hash } from './common.mjs'
+import {
+  settings,
+  team,
+  dingId,
+  approvalIdentity,
+  memberMatches,
+  eligibleDirectory,
+} from './identity.mjs'
+import { check, stmt, row, nowChina, hash, text } from './common.mjs'
 import { dutyEnabled, dutyNotice } from './dispatch-notices.mjs'
 
 // Only the ZZ测试 production form (the draft had a different ID). Never accept
@@ -59,7 +66,17 @@ export async function access(env) {
   return cached.value
 }
 
-export async function launch(env, user, id) {
+const pendingOrder =
+  "EXISTS(SELECT 1 FROM trips live WHERE live.id=trip_oa.trip AND live.state='pending')"
+function operatorGate(env, user) {
+  if (!team(env) || !user) return { sql: '', params: [] }
+  const roster = eligibleDirectory(env, true)
+  return {
+    sql: ` AND EXISTS(SELECT 1 FROM (${roster.sql}) op WHERE op.uid=? AND op.rev=?)`,
+    params: [...roster.params, user.id, user.rev],
+  }
+}
+export async function launch(env, user, id, operator = null) {
   const db = env.DB
   check(
     configured(env) && (team(env) || user.id === 'scan-owner'),
@@ -71,17 +88,30 @@ export async function launch(env, user, id) {
   if (t.status !== 'queued') return { id, oa: t.status }
   const route = await approvalIdentity(env, t, true)
   check(route, '无法核对审批归属。', 409)
+  const gate = operatorGate(env, operator)
   const reserved = await row(
     db,
     `UPDATE trip_oa SET status='sending',due=? WHERE trip=? AND status='queued'
-      ${team(env) ? 'AND EXISTS(SELECT 1 FROM trips t WHERE t.id=trip_oa.trip AND ' + memberMatches + ')' : ''} RETURNING trip`,
+      ${team(env) ? 'AND EXISTS(SELECT 1 FROM trips t WHERE t.id=trip_oa.trip AND ' + memberMatches + ')' : ''} ${gate.sql} RETURNING trip`,
     Date.now() + 45000,
-    id
+    id,
+    ...gate.params
   )
   if (!reserved) return { id, oa: t.status }
   let sent = false
   try {
     const token = await access(env)
+    if (
+      team(env) &&
+      (!(await approvalIdentity(env, t, true)) ||
+        !(await row(
+          db,
+          `SELECT 1 FROM trip_oa WHERE trip=? AND status='sending' AND ${pendingOrder}${gate.sql}`,
+          id,
+          ...gate.params
+        )))
+    )
+      throw Object.assign(new Error(), { reason: 'identity_changed' })
     sent = true
     const result = await request(instancePath, token, {
       processCode: route.template,
@@ -155,15 +185,18 @@ const outcomes = {
   refused: ['declined', '钉钉审批未通过'],
   revoked: ['cancelled', '钉钉审批已撤销'],
 }
-async function syncOne(env, t) {
+async function syncOne(env, t, operator = null) {
+  const gate = operatorGate(env, operator)
+  const live = ` AND ${pendingOrder}${gate.sql}`
   const db = env.DB,
     now = Date.now()
   const lease = await row(
     db,
-    "UPDATE trip_oa SET due=? WHERE trip=? AND due<=? AND status='review' RETURNING trip",
+    `UPDATE trip_oa SET due=? WHERE trip=? AND due<=? AND status='review' ${live} RETURNING trip`,
     now + 45000,
     t.trip,
-    now
+    now,
+    ...gate.params
   )
   if (!lease) return
   try {
@@ -180,12 +213,13 @@ async function syncOne(env, t) {
       const waiting = result === 'review'
       await stmt(
         db,
-        "UPDATE trip_oa SET due=?,error=?,ticket=COALESCE(?,ticket) WHERE trip=? AND status='review'",
+        `UPDATE trip_oa SET due=?,error=?,ticket=COALESCE(?,ticket) WHERE trip=? AND status='review' ${live}`,
         now +
           (t.method === 'company' && !t.retro && t.end <= nowChina() ? 900000 : waiting ? 30000 : 90000),
         waiting ? null : result,
         waiting ? ticket : null,
-        t.trip
+        t.trip,
+        ...gate.params
       ).run()
       return
     }
@@ -198,7 +232,7 @@ async function syncOne(env, t) {
       stmt(
         db,
         `INSERT INTO events SELECT (SELECT coalesce(max(seq),0)+1 FROM events),?,?,?,?,?,?,?,?,?
-        WHERE EXISTS (SELECT 1 FROM trip_oa WHERE trip=? AND status='review' AND instance=?)`,
+        WHERE EXISTS (SELECT 1 FROM trip_oa WHERE trip=? AND status='review' AND instance=? ${live})`,
         stamp,
         '钉钉 OA',
         'oa' + result,
@@ -209,15 +243,17 @@ async function syncOne(env, t) {
         await hash(t.instance + result),
         t.trip,
         t.trip,
-        t.instance
+        t.instance,
+        ...gate.params
       ),
       stmt(
         db,
-        "UPDATE trip_oa SET status=?,ticket=COALESCE(?,ticket),error=NULL WHERE trip=? AND status='review' AND instance=?",
+        `UPDATE trip_oa SET status=?,ticket=COALESCE(?,ticket),error=NULL WHERE trip=? AND status='review' AND instance=? ${live}`,
         result,
         ticket,
         t.trip,
-        t.instance
+        t.instance,
+        ...gate.params
       ),
       stmt(
         db,
@@ -244,16 +280,19 @@ async function syncOne(env, t) {
         result,
         t.instance
       ),
-      ...(result === 'approved' && dutyEnabled(env) ? [dutyNotice(db, t.trip, 'hrpending', stamp)] : []),
+      ...(result === 'approved' && dutyEnabled(env)
+        ? [dutyNotice(env, t.trip, 'hrpending', stamp)]
+        : []),
     ])
   } catch (e) {
     cached = undefined
     await stmt(
       db,
-      "UPDATE trip_oa SET error=?,due=? WHERE trip=? AND status='review'",
+      `UPDATE trip_oa SET error=?,due=? WHERE trip=? AND status='review' ${live}`,
       e.reason || 'sync_unavailable',
       now + 60000,
-      t.trip
+      t.trip,
+      ...gate.params
     ).run()
   }
 }
@@ -316,101 +355,139 @@ export async function syncApprovals(env, scheduled = false, uid = null) {
   for (let i = 0; i < results.length; i += 3)
     await Promise.all(results.slice(i, i + 3).map((t) => syncOne(env, t)))
 }
+const canClose = (t) =>
+  t.status === 'review' &&
+  !!t.instance &&
+  ['identity_mismatch', 'manual_check', 'mismatch'].includes(t.error)
 export async function listExceptions(db) {
   const { results } = await stmt(
     db,
-    `SELECT t.id,t.person,t.start,t.end,t.method,${retro} AS retro,a.status,a.ticket,
+    `SELECT t.id,t.rev,t.person,t.start,t.end,t.method,${retro} AS retro,a.status,a.ticket,a.error,a.instance,
     CASE WHEN a.status='review' AND a.error='manual_check' THEN '需核对人工审批记录'
+    WHEN a.status='review' AND a.error='identity_mismatch' THEN '申请人或审批权限已变更'
     WHEN a.status='review' AND a.error='mismatch' THEN '审批信息不一致'
     WHEN a.status='review' THEN '结果查询异常'
     WHEN a.status='failed' THEN '发起失败' ELSE '发起回执不明' END AS message
     FROM trip_oa a JOIN trips t ON a.trip=t.id WHERE t.state='pending'
     AND (a.status IN ('uncertain','failed') OR (a.status='review' AND a.error IS NOT NULL)) ORDER BY t.id DESC LIMIT 50`
   ).all()
-  return results
+  return results.map(({ instance, error, ...item }) =>
+    canClose({ ...item, instance, error }) ? { ...item, issue: error } : item
+  )
 }
-export async function reconcile(env, user, id, operation) {
+export async function reconcile(env, user, id, operation, options = {}) {
   check(user.hr, '仅限 HR 操作。', 403)
   const db = env.DB
   const t = await row(db, byTrip + " WHERE a.trip=? AND t.state='pending'", id)
-  check(
-    t && (await approvalIdentity(env, t, operation === 'retry')),
-    '申请人身份或单据已变化，请核对。',
-    409
-  )
+  check(t && (team(env) || (await approvalIdentity(env, t))), '单据已变化，请刷新核对。', 409)
+  const gate = operatorGate(env, user)
+  const now = nowChina()
+  // Each mutation authorizes the operator inside the write transaction. Only
+  // the winning transition appends audit records, including on concurrent retries.
   const audit = stmt(
     db,
-    `INSERT INTO approval_ops VALUES(?,?,?,?,1) ON CONFLICT(trip) DO UPDATE SET checked=excluded.checked,operator=excluded.operator,action=excluded.action,attempts=attempts+1`,
+    `INSERT INTO approval_ops SELECT ?,?,?,?,1 WHERE changes()=1
+    ON CONFLICT(trip) DO UPDATE SET checked=excluded.checked,operator=excluded.operator,
+    action=excluded.action,attempts=attempts+1`,
     id,
-    nowChina(),
+    now,
     user.id,
     operation
   )
-  if (operation === 'check' && t.status === 'review' && t.instance) {
-    const [lease] = await db.batch([
-      stmt(db, "UPDATE trip_oa SET due=0 WHERE trip=? AND status='review' AND error IS NOT NULL", id),
-      audit,
-    ])
-    if (lease.meta.changes) await syncOne(env, t)
+  async function commit(write, ...extra) {
+    const [result] = await db.batch([write, ...extra, audit])
+    check(result.meta.changes === 1, '权限、单据或占用时段已变化，请刷新核对。', 409)
+  }
+  if (operation === 'check' && t.status === 'review' && t.instance && t.error) {
+    await commit(
+      stmt(
+        db,
+        `UPDATE trip_oa SET due=0 WHERE trip=? AND status='review' AND instance=? AND error IS NOT NULL
+      AND ${pendingOrder} ${gate.sql}`,
+        id,
+        t.instance,
+        ...gate.params
+      )
+    )
+    await syncOne(env, t, user)
   } else if (
     operation === 'retry' &&
     t.status === 'failed' &&
     !t.instance &&
-    (t.method !== 'company' || t.retro || t.end > nowChina())
+    (t.method !== 'company' || t.retro || t.end > now)
   ) {
-    const [lease] = await db.batch([
+    check(
+      await approvalIdentity(env, t, true),
+      '原审批人或申请人资料已变化，请核实后关闭原单并重新申请。',
+      409
+    )
+    await commit(
       stmt(
         db,
         `UPDATE trip_oa SET status='queued',error=NULL,due=?
-        WHERE trip=? AND status='failed' AND instance IS NULL
-          AND EXISTS(SELECT 1 FROM trips t WHERE t.id=trip_oa.trip AND t.state='pending' AND (t.method<>'company' OR t.end>? OR ${retro}))
-          AND NOT EXISTS(SELECT 1 FROM trips t LEFT JOIN extensions ex ON ex.trip=t.id
-            WHERE t.uid=? AND t.id<>trip_oa.trip AND ${occupiedFrom}<? AND coalesce(ex.granted,t.end)>?
-            AND (t.state IN ('booked','out','returning') OR (t.state='pending' AND (t.method<>'company' OR t.end>? OR ${retro}))))`,
+      WHERE trip=? AND status='failed' AND instance IS NULL
+        AND EXISTS(SELECT 1 FROM trips t WHERE t.id=trip_oa.trip AND t.state='pending' AND (t.method<>'company' OR t.end>? OR ${retro}))
+        AND NOT EXISTS(SELECT 1 FROM trips t LEFT JOIN extensions ex ON ex.trip=t.id
+          WHERE t.uid=? AND t.id<>trip_oa.trip AND ${occupiedFrom}<? AND coalesce(ex.granted,t.end)>?
+          AND (t.state IN ('booked','out','returning') OR (t.state='pending' AND (t.method<>'company' OR t.end>? OR ${retro}))))
+        ${gate.sql}`,
         Date.now() + 60000,
         id,
-        nowChina(),
+        now,
         t.uid,
         t.end,
         t.start,
-        nowChina()
-      ),
+        now,
+        ...gate.params
+      )
+    )
+    return launch(env, { id: t.uid }, id, user)
+  } else if (
+    (operation === 'dismiss' && ['uncertain', 'failed'].includes(t.status) && !t.instance) ||
+    (operation === 'close' && canClose(t))
+  ) {
+    const review = operation === 'close'
+    if (review)
+      check(
+        options.rev === t.rev && options.confirmed === 1 && options.issue === t.error,
+        '请刷新单据并确认已核对钉钉审批。',
+        409
+      )
+    const detail = review
+      ? 'HR 核实后关闭本地异常单 · ' + text(options.reason, 300)
+      : 'HR 已核对并关闭本地异常申请'
+    // Keep the original instance, reviewer, error and receipt. A closed trip
+    // cannot be picked up by a delayed OA poll or consume another time slot.
+    await commit(
       stmt(
         db,
-        `INSERT INTO approval_ops SELECT ?,?,?,?,1 WHERE changes()=1
-        ON CONFLICT(trip) DO UPDATE SET checked=excluded.checked,operator=excluded.operator,action=excluded.action,attempts=attempts+1`,
+        `UPDATE trips SET state='cancelled',note=?,rev=rev+1
+        WHERE id=? AND state='pending' AND rev=? AND car IS NULL
+        AND EXISTS(SELECT 1 FROM trip_oa WHERE trip=? AND status=? AND instance IS ? AND error IS ?)
+        ${gate.sql}`,
+        review ? detail : 'HR 已核对并关闭，请勿继续使用旧审批',
         id,
-        nowChina(),
-        user.id,
-        operation
+        t.rev,
+        id,
+        t.status,
+        t.instance,
+        t.error,
+        ...gate.params
       ),
-    ])
-    check(lease.meta.changes === 1, '原单已变化或与其他申请重叠，请刷新核对。', 409)
-    return launch(env, { id: t.uid }, id)
-  } else if (operation === 'dismiss' && ['uncertain', 'failed'].includes(t.status) && !t.instance) {
-    // Local cancellation only. Never promote a missing receipt or send another OA.
-    await db.batch([
       stmt(
         db,
-        `INSERT INTO events SELECT coalesce(max(seq),0)+1,?,?, 'dismiss', 'HR 已核对并关闭本地异常申请',?,?,?,?,? FROM events
-      HAVING EXISTS(SELECT 1 FROM trip_oa a JOIN trips t ON t.id=a.trip WHERE t.state='pending' AND a.trip=? AND a.status IN ('uncertain','failed') AND a.instance IS NULL)`,
-        nowChina(),
+        `INSERT INTO events(happened,actor,action,detail,trip,uid,token,fingerprint,result)
+         SELECT ?,?,'dismiss',?,?,?,?,?,? WHERE changes()=1`,
+        now,
         user.name,
+        detail,
         id,
         user.id,
         crypto.randomUUID(),
         await hash('dismiss' + id),
-        id,
         id
-      ),
-      stmt(
-        db,
-        `UPDATE trips SET state='cancelled',note='HR 已核对并关闭，请勿继续使用旧审批',rev=rev+1 WHERE id=? AND state='pending' AND EXISTS(SELECT 1 FROM trip_oa WHERE trip=? AND status IN ('failed','uncertain') AND instance IS NULL)`,
-        id,
-        id
-      ),
-      audit,
-    ])
+      )
+    )
   } else check(false, '此状态不能办理，请刷新核对。', 409)
   return { id }
 }

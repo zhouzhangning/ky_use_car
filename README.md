@@ -1,6 +1,6 @@
 # 用车申请Plus
 
-当前源码版本为 **cloud-10.0**。云端版使用 Vue 3、TypeScript、Cloudflare Workers 和 D1。仓库同时保留早期 Java 扫码版及其独立数据库脚本。
+当前源码版本为 **cloud-10.1**。云端版使用 Vue 3、TypeScript、Cloudflare Workers 和 D1。仓库同时保留早期 Java 扫码版及其独立数据库脚本。
 
 首次部署请从[钉钉自动登记与团队接入](deploy/pilot/cloud10.md)开始。管理员指定开放范围，员工首次登录时自动登记。系统管理员可在车队管理中同步、停用、恢复和调整 HR 权限。
 
@@ -25,6 +25,7 @@ npm --prefix frontend run build -- --mode phone --outDir dist-phone --emptyOutDi
 npm --prefix deploy/cloudflare run check
 node qa/pilot-config6.mjs
 node qa/team10.mjs
+node qa/team10.mjs --release
 node qa/booking-time.mjs
 node qa/phone-session.mjs
 node qa/worker.mjs
@@ -35,6 +36,7 @@ node qa/worker.mjs
 ```sh
 node -e "for (const dir of ['../.qa','../.cache']) require('node:fs').mkdirSync(dir,{recursive:true})"
 npm install --prefix ../.qa --no-save --ignore-scripts playwright@1.62.1
+node qa/team10.mjs --login
 node qa/regression.mjs
 ```
 

@@ -1,6 +1,6 @@
 import { access } from './approval.mjs'
 import { check, hash, nowChina, random, row, stmt } from './common.mjs'
-import { dingId, directApproval } from './identity.mjs'
+import { dingId, directApproval, eligibleDirectory } from './identity.mjs'
 
 // Only a positive organization lookup can grant access. Transport and permission
 // failures are never interpreted as a departure.
@@ -76,9 +76,12 @@ async function details(env, ding, key) {
   }
 }
 const hour = 3600000
-const available = (db) => row(db, 'SELECT 1 ok FROM directory WHERE hr=1 AND active=1 LIMIT 1')
+export function available(env) {
+  const roster = eligibleDirectory(env, true)
+  return row(env.DB, `SELECT 1 ok FROM (${roster.sql}) LIMIT 1`, ...roster.params)
+}
 export async function requireDuty(env) {
-  check(await available(env.DB), '尚无在岗 HR，请先联系系统管理员登录。', 409)
+  check(await available(env), '尚无在岗 HR，请先联系系统管理员登录。', 409)
 }
 // The audit record and the change share a transaction. A stale target or a revoked
 // operator makes actor NULL and aborts the whole batch, including the session trigger.
@@ -262,6 +265,26 @@ async function refresh(env, m, operator = null, op = 'sync') {
   if (op === 'restore') check(!p.issue, issues[p.issue], 409)
   return change(env, m, op, operator, p)
 }
+// Refresh before a new OA submission. Never silently submit under a different
+// department/manager. The existing session trigger invalidates changed profiles.
+export async function verifyApplicant(env, user) {
+  const m = await byUid(env, user.id)
+  check(m?.active && m.rev === user.rev, '账号已变化，请重新登录。', 401)
+  const refreshed = await refresh(env, m)
+  check(!refreshed.changed, '钉钉人员信息已更新，请重新登录核对申请。', 401)
+}
+export async function verifyRetry(env, id) {
+  const member = await row(
+    env.DB,
+    fields +
+      `JOIN trips t ON t.uid=d.uid JOIN trip_oa a ON a.trip=t.id
+    WHERE t.id=? AND t.state='pending' AND a.status='failed' AND a.instance IS NULL AND d.active=1`,
+    id
+  )
+  check(member, '原单或账号状态已变化，请重新核对。', 409)
+  const result = await refresh(env, member)
+  check(!result.changed, '申请人信息已变更，请核对后关闭原单并重新申请。', 409)
+}
 export async function syncMembers(env) {
   const { results } = await stmt(
     env.DB,
@@ -315,13 +338,15 @@ export async function members(env, user, q) {
   const term = (q.get('q') || '').trim()
   const page = Number(q.get('page') || 1)
   check(term.length <= 100 && Number.isSafeInteger(page) && page > 0 && page <= 100000)
+  const roster = eligibleDirectory(env)
   const { results } = await stmt(
     env.DB,
-    fields +
-      `WHERE (instr(d.display_name,?1)>0 OR CAST(d.department AS TEXT)=?1 OR substr(d.uid,1,8)=lower(?1))
-    ORDER BY (s.issue<>'' AND d.active=1) DESC,d.hr DESC,d.active DESC,d.display_name,d.uid LIMIT 21 OFFSET ?2`,
+    `SELECT page.*,live.uid AS eligible FROM (${fields}
+      WHERE (instr(d.display_name,?1)>0 OR CAST(d.department AS TEXT)=?1 OR substr(d.uid,1,8)=lower(?1))
+    ORDER BY (s.issue<>'' AND d.active=1) DESC,d.hr DESC,d.active DESC,d.display_name,d.uid LIMIT 21 OFFSET ?2) page LEFT JOIN (${roster.sql}) live ON page.uid=live.uid`,
     term,
-    (page - 1) * 20
+    (page - 1) * 20,
+    ...roster.params
   ).all()
   return {
     more: results.length > 20,
@@ -331,13 +356,14 @@ export async function members(env, user, q) {
       name: m.display_name,
       department: m.department,
       active: !!m.active,
-      hr: !!m.hr,
-      admin: env.TEAM_ACCESS.admins.includes(m.ding),
+      hr: !!m.eligible && !!m.hr,
+      admin: !!m.eligible && !!m.managed,
+      needsSync: !!m.active && !m.eligible,
       checked: m.checked,
-      issue: issues[m.issue] || '',
+      issue: m.active && !m.eligible ? '部署权限已变更，请同步人员信息。' : issues[m.issue] || '',
       approval: directApproval(env)
         ? 'HR 审批'
-        : m.hr && env.HR_SELF_PROCESS_CODE
+        : m.eligible && m.hr && env.HR_SELF_PROCESS_CODE
           ? 'HR 独立模板'
           : m.reviewer
             ? '已匹配审批人'

@@ -1173,7 +1173,7 @@ async function mutate(db, d, user, c, env) {
       )
   }
   if (duty && dutyEnabled(env))
-    statusUpdates.push(dutyNotice(db, trip, duty, now, action === 'issue' ? id : null))
+    statusUpdates.push(dutyNotice({ ...env, DB: db }, trip, duty, now, action === 'issue' ? id : null))
   return { id, trip, write, detail, extra, statusUpdates }
 }
 // Read the actor in the write transaction. A missing row violates events.actor NOT NULL

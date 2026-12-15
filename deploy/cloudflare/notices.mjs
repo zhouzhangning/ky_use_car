@@ -1,5 +1,5 @@
 import { nowChina, row, stmt } from './common.mjs'
-import { team, settings, dingId, memberMatches } from './identity.mjs'
+import { team, settings, dingId, memberMatches, eligibleDirectory } from './identity.mjs'
 import { schedule } from './schedule.mjs'
 import { dutyEnabled, dutyNotice, isDuty } from './dispatch-notices.mjs'
 import { access } from './approval.mjs'
@@ -10,9 +10,11 @@ async function recipient(env, n) {
   if (!team(env)) return n.uid === 'scan-owner' && !isDuty(n.phase) ? { ding: env.OA_OWNER } : null
   if (isDuty(n.phase)) {
     if (!dutyEnabled(env)) return null
+    const roster = eligibleDirectory(env, true)
     const d = await row(
       env.DB,
-      'SELECT ding,rev FROM directory WHERE uid=? AND hr=1 AND active=1',
+      `SELECT ding,rev FROM (${roster.sql}) WHERE uid=?`,
+      ...roster.params,
       n.uid
     )
     return d &&
@@ -57,7 +59,8 @@ async function ding(env, method, body) {
 }
 const fmt = (s) => s.slice(5).replace('T', ' ')
 function message(n, t, now) {
-  if (n.phase === 'test' && !n.trip) return '用车申请Plus · 工作通知测试\n仅验证当前账号通知通道，无需操作。'
+  if (n.phase === 'test' && !n.trip)
+    return '用车申请Plus · 工作通知测试\n仅验证当前账号通知通道，无需操作。'
   if (n.phase === 'hrissue')
     return t ? '用车申请Plus · ' + t.plate + ' 有新的异常上报，请核实车辆并协调相关预约。' : null
   if (!t || (!isDuty(n.phase) && n.uid !== t.uid) || t.rev !== n.rev) return null
@@ -317,7 +320,7 @@ export async function notify(env, now = nowChina()) {
       shift(now, -15)
     ),
     ...(dutyEnabled(env)
-      ? [dutyNotice(db, null, 'hroverdue', now), dutyNotice(db, null, 'hrblocked', now)]
+      ? [dutyNotice(env, null, 'hroverdue', now), dutyNotice(env, null, 'hrblocked', now)]
       : []),
     stmt(
       db,

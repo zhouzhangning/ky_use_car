@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { b, cfg, draft, start, refresh, navigate, show, state, popup, fail } from './store'
 import { keepDraft } from './phoneDraft'
-import { api, identity, switchUser, reconnect } from './api'
+import { api, identity, switchUser, reconnect, reconnectMessage } from './api'
 import { time, message, ongoing } from './format'
 import type { Tab } from './types'
 import Reminders from './Reminders.vue'
@@ -70,6 +70,7 @@ async function scan() {
       state.focus = ''
       await start()
       reconnect.value = false
+      reconnectMessage.value = ''
       if (cfg.value?.user) {
         scanning.value = false
         return
@@ -151,7 +152,7 @@ async function logout() {
 <template>
   <section v-if="phone && reconnect" class="panel login">
     <h2>需要重新连接</h2>
-    <p>请重新连接以确认登录状态。系统不会自动提交申请或还车。</p>
+    <p>{{ reconnectMessage || '请重新连接以确认登录状态。' }}系统不会自动提交申请或还车。</p>
     <p v-if="error" class="warn" role="alert">{{ error }}</p>
     <button class="primary" type="button" :disabled="scanning || state.busy" @click="scan">
       {{ scanning ? '正在连接…' : '重新连接' }}

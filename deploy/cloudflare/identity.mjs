@@ -95,27 +95,43 @@ export async function identify(env, fingerprint) {
     fingerprint
   )
 }
+// One effective directory for sessions, HR availability and message recipients.
+// A deployment can replace the admin list between directory refreshes. A stale
+// grant must be unusable immediately, even when the old account never logs in.
+export function eligibleDirectory(env, hrOnly = false) {
+  const active = 'd.active=1' + (hrOnly ? ' AND d.hr=1' : '')
+  if (!automatic(env))
+    return {
+      sql: `SELECT d.* FROM directory d WHERE ${active}
+      AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_sync')`,
+      params: [],
+    }
+  const { admins, users, departments, allStaff } = env.TEAM_ACCESS
+  return {
+    sql: `SELECT d.*,m.managed FROM directory d JOIN member_sync m ON m.uid=d.uid
+      CROSS JOIN (SELECT ? AS policy) p WHERE ${active}
+      AND m.managed=(d.ding IN (SELECT value FROM json_each(p.policy,'$.admins')))
+      AND (m.managed=1 OR json_extract(p.policy,'$.allStaff')=1
+        OR d.ding IN (SELECT value FROM json_each(p.policy,'$.users'))
+        OR d.department IN (SELECT value FROM json_each(p.policy,'$.departments')))`,
+    params: [JSON.stringify({ admins, users, departments, allStaff })],
+  }
+}
 export async function current(env, session) {
   if (!session) return null
   if (!team(env)) return session.nickname ? { ...actor, name: session.nickname } : null
+  const roster = eligibleDirectory(env)
   const u = await row(
     env.DB,
-    `SELECT d.uid AS id,d.display_name AS name,d.hr,d.rev,d.ding,d.department,d.reviewer${automatic(env) ? ',m.managed' : ''}
-     FROM user_sessions us JOIN directory d ON us.uid=d.uid AND us.rev=d.rev
-     ${automatic(env) ? 'JOIN member_sync m ON m.uid=d.uid' : ''}
-     WHERE us.session=? AND d.active=1
-     ${automatic(env) ? '' : "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_sync')"}`,
+    `SELECT d.* FROM user_sessions us JOIN (${roster.sql}) d
+     ON us.uid=d.uid AND us.rev=d.rev WHERE us.session=?`,
+    ...roster.params,
     session.id
   )
   if (!u) return null
-  const result = { id: u.id, name: u.name, rev: u.rev, hr: !!u.hr }
+  const result = { id: u.uid, name: u.display_name, rev: u.rev, hr: !!u.hr }
   if (automatic(env)) {
-    const a = env.TEAM_ACCESS
-    const admin = a.admins.includes(u.ding)
-    if (admin !== !!u.managed) return null
-    if (!admin && !a.allStaff && !a.users.includes(u.ding) && !a.departments.includes(u.department))
-      return null
-    result.admin = admin && !!u.hr
+    result.admin = !!u.managed && !!u.hr
     result.needsReviewer = !directApproval(env) && !(u.hr && selfTemplate(env)) && !u.reviewer
   }
   return result
@@ -170,11 +186,15 @@ export function bindIdentity(db, id, x) {
 }
 export async function approvalIdentity(env, t, sending = false) {
   if (!team(env) && t.uid !== actor.id) return null
+  const roster = automatic(env)
+    ? eligibleDirectory(env)
+    : { sql: 'SELECT * FROM directory WHERE active=1', params: [] }
   const saved = await row(
     env.DB,
-    `SELECT a.*,d.hr AS activeHR FROM approval_identity a
-    LEFT JOIN directory d ON d.uid=? AND d.ding=a.origin AND d.active=1
+    `SELECT a.*,d.hr AS activeHR,d.department AS liveDepartment,d.reviewer AS liveReviewer FROM approval_identity a
+    LEFT JOIN (${roster.sql}) d ON d.uid=? AND d.ding=a.origin
     WHERE a.trip=?`,
+    ...roster.params,
     t.uid,
     t.trip
   )
@@ -190,6 +210,12 @@ export async function approvalIdentity(env, t, sending = false) {
     return expected
   }
   if (!saved || (sending && saved.activeHR == null)) return null
+  if (
+    sending &&
+    (saved.department !== saved.liveDepartment ||
+      (saved.origin !== saved.reviewer && saved.reviewer !== saved.liveReviewer))
+  )
+    return null
   if (saved.origin === saved.reviewer) {
     return saved.activeHR === 1 && saved.template === selfTemplate(env) ? saved : null
   }
