@@ -36,6 +36,7 @@ try {
     [1360, 'admin'],
     [390, 'admin'],
     [320, 'admin'],
+    [375, 'delegated'],
     [360, 'hr'],
     [390, 'staff'],
   ]) {
@@ -43,7 +44,7 @@ try {
       id: 'a'.repeat(32),
       name: '王晓明',
       hr: role !== 'staff',
-      admin: role === 'admin',
+      admin: role === 'admin' || role === 'delegated',
       rev: 1,
       needsReviewer: role === 'staff',
     }
@@ -57,6 +58,7 @@ try {
         rev: 1,
         hr: i < 2,
         admin: !i,
+        primary: !i && role === 'admin',
         department: i === 2 ? 26 : 12,
         checked: Date.UTC(2026, 11, 13, 3, 30),
         approval: i === 3 ? '缺少审批人' : '已匹配审批人',
@@ -89,19 +91,23 @@ try {
       if (p === '/api/v1/hr/review') return send({ jobs: [], exceptions: [], warnings: [] })
       if (p === '/api/v1/reminders') return send([])
       if (p === '/api/v1/hr/people') {
-        if (role !== 'admin') errors.push('unauthorized call')
+        if (!user.admin) errors.push('unauthorized call')
         if (route.request().method() === 'POST') {
           const { id, rev, operation, scope } = route.request().postDataJSON()
           const m = people.find((x) => x.id === id)
           if (m.rev !== rev || scope !== 'hr' || id !== people[2].id) errors.push('incorrect target')
           if (operation !== 'sync') m.rev++
-          if (operation === 'grant' || operation === 'revoke') m.hr = operation === 'grant'
+          if (['grant', 'revoke', 'promote'].includes(operation)) {
+            m.hr = operation !== 'revoke'
+            m.admin = operation === 'promote'
+          }
           if (operation === 'disable' || operation === 'restore') m.active = operation === 'restore'
           actions.push(operation)
           return send({ message: '已核验' })
         }
         const q = url.searchParams.get('q')
         return send({
+          canAssignAdmins: role === 'admin',
           people: people.filter((x) => x.name.includes(q) || String(x.department) === q),
           more: false,
         })
@@ -146,10 +152,29 @@ try {
         await dialog.locator('input').fill('26')
         await button('查询').click()
         await dialog.getByText('赵明', { exact: true }).waitFor({ state: 'detached' })
-        await button('设为 HR').click()
+        await button('改角色').click()
+        assert.ok(await button('保存角色').isDisabled())
+        assert.equal(await dialog.getByRole('radio').count(), role === 'admin' ? 3 : 2)
+        await fit()
+        if (process.env.PEOPLE_SCREENSHOTS)
+          await page.screenshot({
+            path: resolve(process.env.PEOPLE_SCREENSHOTS, 'roles-' + width + '.png'),
+          })
+        await dialog.getByRole('radio', { name: /^调度员/ }).check()
         await button('取消').click()
         assert.deepEqual(actions, [])
-        for (const label of ['设为 HR', '撤销 HR', '停用', '恢复', '同步']) {
+        const changes = role === 'admin' ? ['管理员', '调度员', '员工'] : ['调度员', '员工']
+        for (const label of changes) {
+          await button('改角色').click()
+          await dialog.getByRole('radio', { name: new RegExp('^' + label) }).check()
+          await button('保存角色').click()
+          await dialog
+            .getByText('周小妍 · 已设为' + label + '，请本人重新登录', { exact: true })
+            .waitFor()
+          await dialog.locator('.person-name small').filter({ hasText: label }).waitFor()
+          await fit()
+        }
+        for (const label of ['停用', '恢复', '同步']) {
           await button(label).click()
           if (label !== '同步') {
             await fit()
@@ -158,7 +183,14 @@ try {
           await dialog.getByText('周小妍 · 已核验', { exact: true }).waitFor()
           await dialog.getByText('周小妍', { exact: true }).waitFor()
         }
-        assert.deepEqual(actions, ['grant', 'revoke', 'disable', 'restore', 'sync'])
+        assert.deepEqual(actions, [
+          ...(role === 'admin' ? ['promote'] : []),
+          'grant',
+          'revoke',
+          'disable',
+          'restore',
+          'sync',
+        ])
         await button('关闭').click()
       } else assert.equal(await button('管理人员').count(), 0)
       await button('个人用车').click()

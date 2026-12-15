@@ -1,8 +1,9 @@
--- Automatic enrollment only. The original directory remains the sole authority for roles.
+-- Automatic enrollment only. A delegated administrator also needs an active HR account.
 CREATE TABLE IF NOT EXISTS member_sync(
   uid TEXT PRIMARY KEY REFERENCES directory(uid),
   union_hash TEXT NOT NULL UNIQUE,
   managed INTEGER NOT NULL CHECK(managed IN(0,1)),
+  delegated INTEGER NOT NULL DEFAULT 0 CHECK(delegated IN(0,1)),
   checked INTEGER NOT NULL,
   next_check INTEGER NOT NULL,
   issue TEXT NOT NULL DEFAULT ''

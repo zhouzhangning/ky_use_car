@@ -108,7 +108,7 @@ export function eligibleDirectory(env, hrOnly = false) {
     }
   const { admins, users, departments, allStaff } = env.TEAM_ACCESS
   return {
-    sql: `SELECT d.*,m.managed FROM directory d JOIN member_sync m ON m.uid=d.uid
+    sql: `SELECT d.*,m.managed,m.delegated FROM directory d JOIN member_sync m ON m.uid=d.uid
       CROSS JOIN (SELECT ? AS policy) p WHERE ${active}
       AND m.managed=(d.ding IN (SELECT value FROM json_each(p.policy,'$.admins')))
       AND (m.managed=1 OR json_extract(p.policy,'$.allStaff')=1
@@ -131,7 +131,7 @@ export async function current(env, session) {
   if (!u) return null
   const result = { id: u.uid, name: u.display_name, rev: u.rev, hr: !!u.hr }
   if (automatic(env)) {
-    result.admin = !!u.managed && !!u.hr
+    result.admin = !!u.hr && !!(u.managed || u.delegated)
     result.needsReviewer = !directApproval(env) && !(u.hr && selfTemplate(env)) && !u.reviewer
   }
   return result

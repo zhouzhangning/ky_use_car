@@ -30,7 +30,7 @@ async function contact(env, path, body) {
 const unionKey = (env, union) => hash([env.CORP_ID, union].join('\n'))
 const identifier = (value) => typeof value === 'string' && /^[^\s\x00-\x1f]{1,256}$/.test(value)
 const override = (map, id) => (Object.hasOwn(map, id) ? map[id] : null)
-const fields = `SELECT d.*,s.union_hash,s.managed,s.checked,s.issue
+const fields = `SELECT d.*,s.union_hash,s.managed,s.delegated,s.checked,s.issue
   FROM directory d JOIN member_sync s ON s.uid=d.uid `
 const byUid = (env, uid) => row(env.DB, fields + 'WHERE d.uid=?', uid)
 const issues = {
@@ -148,16 +148,25 @@ async function change(env, m, op, operator, p) {
     !!active &&
       (managed ||
         op === 'grant' ||
+        op === 'promote' ||
         (op !== 'revoke' && !m.managed && m.hr && department === m.department))
   )
+  // An assigned admin is an HR member, never a bypass of the deployment's admission policy.
+  const delegated = Number(!!hr && !managed && (op === 'promote' || (op !== 'grant' && !!m.delegated)))
   const action =
-    { grant: '授予 HR', revoke: '撤销 HR', restore: '恢复使用', disable: '停用账号' }[op] ||
-    (issue ? '停用 · ' + issues[issue] : '同步通讯录')
+    {
+      grant: '设为调度员',
+      promote: '设为管理员',
+      revoke: '设为员工',
+      restore: '恢复使用',
+      disable: '停用账号',
+    }[op] || (issue ? '停用 · ' + issues[issue] : '同步通讯录')
   const changed =
     name !== m.display_name ||
     department !== m.department ||
     reviewer !== m.reviewer ||
     managed !== m.managed ||
+    delegated !== m.delegated ||
     hr !== m.hr ||
     active !== m.active
   const batch = []
@@ -167,7 +176,11 @@ async function change(env, m, op, operator, p) {
         db,
         m.uid,
         m.rev,
-        action + ' · ' + name + (m.hr !== hr ? (hr ? ' · HR' : ' · 已移除 HR') : ''),
+        action +
+          ' · ' +
+          name +
+          (m.delegated && !delegated ? ' · 已收回管理员' : '') +
+          (m.hr !== hr ? (hr ? ' · HR' : ' · 已移除 HR') : ''),
         operator
       ),
       stmt(
@@ -184,6 +197,8 @@ async function change(env, m, op, operator, p) {
     )
   }
   const rev = m.rev + Number(changed)
+  if (delegated !== m.delegated)
+    batch.push(stmt(db, 'UPDATE member_sync SET delegated=? WHERE uid=?', delegated, m.uid))
   if (p || issue)
     batch.push(
       stmt(
@@ -297,6 +312,16 @@ export async function syncMembers(env) {
 function requireAdmin(user) {
   check(user.hr && user.admin, '仅限系统管理员操作。', 403)
 }
+async function canAssignAdmins(env, user) {
+  const actor = await byUid(env, user.id)
+  return !!(
+    actor?.active &&
+    actor.hr &&
+    actor.rev === user.rev &&
+    actor.managed &&
+    env.TEAM_ACCESS.admins.includes(actor.ding)
+  )
+}
 export async function manage(env, user, c) {
   requireAdmin(user)
   check(c.scope === 'hr', '请在 HR 管理中操作。', 403)
@@ -304,15 +329,17 @@ export async function manage(env, user, c) {
   check(typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) && Number.isSafeInteger(rev))
   const m = await byUid(env, id)
   check(m && m.rev === rev, '人员状态已变化，请刷新后再操作。', 409)
-  check(['grant', 'revoke', 'disable', 'restore', 'sync'].includes(op))
+  check(['grant', 'promote', 'revoke', 'disable', 'restore', 'sync'].includes(op))
   check((op === 'restore') === !m.active, '当前状态不允许操作。', 409)
   if (op !== 'sync') {
     check(user.id !== id, '不能修改自己的权限。', 403)
     check(
-      op === 'restore' || !env.TEAM_ACCESS.admins.includes(m.ding),
-      '系统管理员由部署配置管理。',
+      op === 'restore' || (!m.managed && !env.TEAM_ACCESS.admins.includes(m.ding)),
+      '初始管理员受到保护，不能在网页修改。',
       403
     )
+    if (op === 'promote' || m.delegated || env.TEAM_ACCESS.admins.includes(m.ding))
+      check(await canAssignAdmins(env, user), '只有初始管理员可管理其他管理员。', 403)
   }
   if (op === 'restore' || op === 'sync') {
     const r = await refresh(env, m, user, op)
@@ -324,8 +351,10 @@ export async function manage(env, user, c) {
           : '通讯录已核验',
     }
   }
-  if (op === 'grant') {
-    check(!m.hr, '该员工已有 HR 权限。', 409)
+  if (op === 'grant' || op === 'promote') {
+    check(op === 'promote' ? !m.delegated : !m.hr || m.delegated, '该人员已是当前角色。', 409)
+  }
+  if (op === 'promote' || (op === 'grant' && !m.hr)) {
     const verified = await refresh(env, m, user)
     check(!verified.changed, '通讯录信息已变化，授权未执行。请重新查询后核对。', 409)
   }
@@ -350,6 +379,7 @@ export async function members(env, user, q) {
   ).all()
   return {
     more: results.length > 20,
+    canAssignAdmins: await canAssignAdmins(env, user),
     people: results.slice(0, 20).map((m) => ({
       id: m.uid,
       rev: m.rev,
@@ -357,7 +387,8 @@ export async function members(env, user, q) {
       department: m.department,
       active: !!m.active,
       hr: !!m.eligible && !!m.hr,
-      admin: !!m.eligible && !!m.managed,
+      admin: !!m.eligible && !!m.hr && !!(m.managed || m.delegated),
+      primary: env.TEAM_ACCESS.admins.includes(m.ding),
       needsSync: !!m.active && !m.eligible,
       checked: m.checked,
       issue: m.active && !m.eligible ? '部署权限已变更，请同步人员信息。' : issues[m.issue] || '',

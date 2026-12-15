@@ -13,13 +13,27 @@ interface Person {
   hr: boolean
   active: boolean
   admin: boolean
+  primary?: boolean
   needsSync?: boolean
   checked: number
   issue: string
   approval: string
 }
-const actions = { sync: '同步', grant: '设为 HR', revoke: '撤销 HR', disable: '停用', restore: '恢复' }
+const roles = [
+  { op: 'revoke', label: '员工', detail: '申请用车，查看自己的记录。' },
+  { op: 'grant', label: '调度员', detail: '管理车辆与用车规则，派车、收车，查看全员记录和导出报表。' },
+  { op: 'promote', label: '管理员', detail: '具备调度员权限，还可管理普通员工和调度员。' },
+] as const
+type Role = (typeof roles)[number]['op']
+const currentRole = (p: Person): Role => (p.admin ? 'promote' : p.hr ? 'grant' : 'revoke')
+const roleLabel = (op: Role) => roles.find((r) => r.op === op)!.label
+const actions = { sync: '同步', disable: '停用', restore: '恢复' }
 type Operation = keyof typeof actions
+const canAssignAdmins = ref(false)
+const selected = ref<Role>('revoke')
+function canEdit(p: Person) {
+  return p.id !== b.user.id && !p.primary && !p.needsSync && (!p.admin || canAssignAdmins.value)
+}
 const list = ref<Person[]>([])
 const query = ref(''),
   applied = ref(''),
@@ -28,7 +42,12 @@ const query = ref(''),
 const error = ref(''),
   notice = ref(''),
   loading = ref(false)
-const confirm = ref<{ person: Person; op: Operation }>()
+const confirm = ref<{ person: Person; op: Operation | 'role' }>()
+function chooseRole(person: Person) {
+  selected.value = currentRole(person)
+  confirm.value = { person, op: 'role' }
+  error.value = notice.value = ''
+}
 const stamp = (ms: number) => new Date(ms + 8 * 3600000).toISOString().slice(5, 16).replace('T', ' ')
 async function search(n = 1, term = query.value.trim(), feedback = '') {
   if (loading.value || state.busy) return
@@ -36,12 +55,13 @@ async function search(n = 1, term = query.value.trim(), feedback = '') {
   error.value = ''
   notice.value = feedback
   try {
-    const data = await api<{ people: Person[]; more: boolean }>(
+    const data = await api<{ people: Person[]; more: boolean; canAssignAdmins: boolean }>(
       'hr/people?' + new URLSearchParams({ q: term, page: String(n) })
     )
     page.value = n
     applied.value = term
     list.value = data.people
+    canAssignAdmins.value = data.canAssignAdmins
     more.value = data.more
   } catch (e) {
     list.value = []
@@ -51,9 +71,10 @@ async function search(n = 1, term = query.value.trim(), feedback = '') {
     loading.value = false
   }
 }
-async function act(p: Person, op: Operation) {
+async function act(p: Person, op: Operation | 'role') {
   if (loading.value || state.busy) return
-  if (op !== 'sync' && !confirm.value) {
+  if (op === 'role' && (!canEdit(p) || selected.value === currentRole(p))) return
+  if (op !== 'sync' && op !== 'role' && !confirm.value) {
     confirm.value = { person: p, op }
     error.value = notice.value = ''
     return
@@ -64,10 +85,13 @@ async function act(p: Person, op: Operation) {
     const result = await api<{ message: string }>('hr/people', {
       id: p.id,
       rev: p.rev,
-      operation: op,
+      operation: op === 'role' ? selected.value : op,
       scope: 'hr',
     })
-    feedback = p.name + ' · ' + result.message
+    feedback =
+      p.name +
+      ' · ' +
+      (op === 'role' ? '已设为' + roleLabel(selected.value) + '，请本人重新登录' : result.message)
   } catch (e) {
     error.value = message(e)
     notice.value = ''
@@ -81,34 +105,44 @@ async function act(p: Person, op: Operation) {
 onMounted(() => search())
 </script>
 <template>
-  <Modal title="人员与权限" :error="error" @close="$emit('close')" @submit="!confirm && search()">
+  <Modal
+    :title="confirm?.op === 'role' ? '改角色' : '人员与权限'"
+    :error="error"
+    @close="$emit('close')"
+    @submit="!confirm && search()"
+  >
     <template v-if="confirm">
       <div class="recap">
-        <b>
-          {{ confirm.person.name }} · 部门 {{ confirm.person.department }} · 用车号
-          {{ confirm.person.id.slice(0, 8) }}
-        </b>
-        <p>
-          {{
-            confirm.op === 'disable'
-              ? '立即退出所有设备，移除 HR 权限，保留历史和在途用车。'
-              : confirm.op === 'restore'
-                ? '重新核验钉钉身份。普通员工恢复后需另行授予 HR 权限。'
-                : confirm.op === 'grant'
-                  ? '可查看全员用车、调度车辆和导出报表，不能管理人员权限。'
-                  : '移除调度和报表权限，保留个人用车记录。'
-          }}
-        </p>
+        <div class="member-title">
+          <strong>{{ confirm.person.name }}</strong>
+          <small v-if="confirm.op === 'role'">当前为{{ roleLabel(currentRole(confirm.person)) }}</small>
+        </div>
+        <small>部门 {{ confirm.person.department }} · 用车号 {{ confirm.person.id.slice(0, 8) }}</small>
+        <p v-if="confirm.op === 'disable'">立即退出所有设备，收回网页授予的权限，保留历史和在途用车。</p>
+        <p v-else-if="confirm.op === 'restore'">重新核验钉钉身份。恢复后需重新授予网页角色。</p>
       </div>
+      <fieldset v-if="confirm.op === 'role'" class="choices" :disabled="state.busy">
+        <legend>选择角色</legend>
+        <template v-for="r in roles" :key="r.op">
+          <label v-if="r.op !== 'promote' || canAssignAdmins" :class="{ chosen: selected === r.op }">
+            <input type="radio" name="role" v-model="selected" :value="r.op" />
+            <span>
+              <b>{{ r.label }}</b>
+              <small>{{ r.detail }}</small>
+            </span>
+          </label>
+        </template>
+        <small>保存后本人需重新登录。钉钉审批人保持不变。</small>
+      </fieldset>
       <div class="row">
         <button type="button" :disabled="state.busy" @click="confirm = undefined">取消</button>
         <button
           type="button"
           class="primary"
-          :disabled="state.busy"
+          :disabled="state.busy || (confirm.op === 'role' && selected === currentRole(confirm.person))"
           @click="act(confirm.person, confirm.op)"
         >
-          确认{{ actions[confirm.op] }}
+          {{ confirm.op === 'role' ? '保存角色' : '确认' + actions[confirm.op] }}
         </button>
       </div>
     </template>
@@ -123,7 +157,7 @@ onMounted(() => search())
         />
         <button class="soft" :disabled="loading || state.busy">查询</button>
       </div>
-      <small>只显示已登记人员。更改权限后，相关人员需重新登录。</small>
+      <small>只显示登录过的人员。同名时，请核对「我的用车」里的用车号。</small>
       <p v-if="notice" role="status">{{ notice }}</p>
       <div v-if="loading" role="status">正在加载…</div>
       <div v-else-if="!list.length && !error" class="empty">没有匹配的人员</div>
@@ -137,11 +171,9 @@ onMounted(() => search())
                   ? '已停用'
                   : p.needsSync
                     ? '待同步'
-                    : p.admin
-                      ? '系统管理员'
-                      : p.hr
-                        ? 'HR'
-                        : '员工'
+                    : p.primary
+                      ? '初始管理员'
+                      : roleLabel(currentRole(p))
               }}
             </small>
           </div>
@@ -152,19 +184,20 @@ onMounted(() => search())
             <button type="button" class="text" :disabled="state.busy" @click="act(p, 'sync')">
               同步
             </button>
-            <template v-if="!p.admin && !p.needsSync && p.id !== b.user.id">
-              <button
-                type="button"
-                class="soft"
-                :disabled="state.busy"
-                @click="act(p, p.hr ? 'revoke' : 'grant')"
-              >
-                {{ p.hr ? '撤销 HR' : '设为 HR' }}
+            <template v-if="canEdit(p)">
+              <button type="button" class="soft" :disabled="state.busy" @click="chooseRole(p)">
+                改角色
               </button>
               <button type="button" :disabled="state.busy" @click="act(p, 'disable')">停用</button>
             </template>
           </div>
-          <button v-else type="button" class="soft" :disabled="state.busy" @click="act(p, 'restore')">
+          <button
+            v-else-if="!p.primary || canAssignAdmins"
+            type="button"
+            class="soft"
+            :disabled="state.busy"
+            @click="act(p, 'restore')"
+          >
             恢复
           </button>
         </article>
@@ -190,6 +223,60 @@ onMounted(() => search())
   </Modal>
 </template>
 <style scoped>
+.member-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+.member-title strong {
+  font-size: 16px;
+  color: var(--ink);
+}
+.choices {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.choices label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  cursor: pointer;
+}
+.choices label b {
+  color: var(--ink);
+  font-size: 14px;
+}
+.choices label.chosen {
+  border-color: var(--blue);
+  background: var(--tint);
+}
+.choices label.chosen b {
+  color: var(--press);
+}
+.choices input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  flex: none;
+  accent-color: var(--blue);
+}
+.choices small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
+}
 .lookup {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

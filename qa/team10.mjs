@@ -225,6 +225,27 @@ async function run() {
   const apply = (who, status = 200) =>
     who.cmd('apply', { start: 'now', durationMinutes: 60, purpose: '本地验收' }, status)
   assert.equal((await ready()).ready, false)
+  if (process.argv.includes('--roles')) {
+    // Exercise the upgrade of a pre-existing team without using any live directory data.
+    await script(config.sql.replace(/^  delegated INTEGER.*$/m, ''))
+    await db
+      .prepare(
+        "INSERT INTO directory(uid,login_hash,display_name,ding,department,reviewer,hr) VALUES('old','old','历史账号','old',21,'chief',1)"
+      )
+      .run()
+    await db
+      .prepare(
+        "INSERT INTO member_sync(uid,union_hash,managed,checked,next_check) VALUES('old','historical',0,1,0)"
+      )
+      .run()
+    assert.equal((await ready()).ready, false)
+    await script(source('../pilot/admin102.sql'))
+    assert.equal((await row(db, "SELECT delegated FROM member_sync WHERE uid='old'")).delegated, 0)
+    assert.equal((await lookup('old')).hr, 1)
+    assert.equal((await ready()).ready, true)
+    const suite = await import('./roles102.mjs')
+    return suite.run({ env, db, login, patches, lookup })
+  }
   await script(config.sql)
   assert.equal((await ready()).bootstrap, true)
   if (process.argv.includes('--release') || process.argv.includes('--login')) {

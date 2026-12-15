@@ -1,4 +1,8 @@
-# 用车申请Plus · cloud-10.1 团队接入指南
+# 用车申请Plus · cloud-10.2 团队接入指南
+
+## 10.2 网页角色管理
+
+已有的自动登记团队发布前先按[角色升级说明](roles102.md)给原库增加一个字段。不要重跑初始化。新建团队用本版生成的建表文件。网页角色与钉钉审批节点分别管理。
 
 **新公司首次部署选自动登记。** 只需指定系统管理员、用车开放范围和审批方式。普通员工首次用公司钉钉授权时自动登记。无需收集每人的 OpenId，也无需提前导入全公司名单。
 
@@ -52,7 +56,7 @@ Copy-Item -LiteralPath deploy/pilot/config.auto.example.json -Destination deploy
 
 | 配置项 | 实际效果 |
 | --- | --- |
-| admins | 至少一名系统管理员，建议有备用人员。管理员单独准入并拥有 HR 权限。先登录的人不会自动成为管理员。管理员增减通过部署配置办理。 |
+| admins | 至少一名初始管理员，建议有备用人员。初始管理员单独准入并拥有 HR 权限，可在网页指定其他管理员。初始管理员名单仍通过部署配置维护。 |
 | departments、users | 试点阶段保留 allStaff 为 false，至少填一个部门或人员。按钉钉实际返回的部门编号匹配，不自动展开子部门。users 可额外放行指定员工。 |
 | allStaff | 获批全员开放时改为 true，并将 departments 和 users 都清空。仍需通过同企业内部员工核验。 |
 | hr | 可留空。只给首次登记且已获准入的人员授予初始 HR 权限，后续由管理员在网页维护。撤权后再次登录不会重新授予。 |
@@ -98,7 +102,7 @@ try {
 }
 ```
 
-4. 核实 Pages 的 FLEET 服务绑定指向刚创建的 Worker，Worker 每分钟执行一次定时任务。首次进入前打开站点 `/ready`，应看到 `version=cloud-10.1`、`mode=team`、`enrollment=auto`。`ready=true` 代表基础服务已备好。`bootstrap=true` 表示尚无已登记的可用 HR，此时可登录，不能提交新申请。管理员登录后检查 `directoryReady=true`。就绪检查无法代替真实钉钉登录、审批和收件人验证。
+4. 核实 Pages 的 FLEET 服务绑定指向刚创建的 Worker，Worker 每分钟执行一次定时任务。首次进入前打开站点 `/ready`，应看到 `version=cloud-10.2`、`mode=team`、`enrollment=auto`。`ready=true` 代表基础服务已备好。`bootstrap=true` 表示尚无已登记的可用 HR，此时可登录，不能提交新申请。管理员登录后检查 `directoryReady=true`。就绪检查无法代替真实钉钉登录、审批和收件人验证。
 
 ## 4　同事和 HR 怎么用
 

@@ -234,7 +234,7 @@ export default {
         (await row(
           env.DB,
           `SELECT 1 ok
-          WHERE NOT EXISTS(SELECT 1 FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
+          WHERE NOT EXISTS(SELECT s.delegated FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
           AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_identity10')`
         ).catch(() => null))
       const directoryReady = auto
@@ -249,7 +249,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: 'cloud-10.1',
+            version: auto ? 'cloud-10.2' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
