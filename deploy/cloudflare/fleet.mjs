@@ -130,6 +130,18 @@ export const tripsSQL = selectTrips(false)
 const issueFields =
   'SELECT i.*,c.plate,f.confirmed,(f.id IS NOT NULL AND f.confirmed IS NULL) AS needsReview FROM issues i JOIN cars c ON c.id=i.car LEFT JOIN review_flags f ON f.id=i.id '
 const openIssues = issueFields + 'WHERE i.closed IS NULL ORDER BY i.id DESC'
+export async function myHistory(db, now, user, multi) {
+  // Use the displayed lifecycle so expired requests appear here and provisional filings stay live.
+  const { results } = await stmt(
+    db,
+    selectTrips(multi) +
+      `WHERE t.uid=?2 AND (${lifecycle}) IN ('done','cancelled','declined','expired')
+       ${multi ? 'AND ' + memberMatches : ''} ORDER BY t.id DESC LIMIT 50`,
+    now,
+    user.id
+  ).all()
+  return displayNames(user, results).map((t) => view(t, now))
+}
 export async function snapshot(db, now, all = false, options = {}) {
   const { user, day, management = false, commandOnly = false } = options
   const firstDay = day || now.slice(0, 10)
@@ -175,8 +187,11 @@ export async function snapshot(db, now, all = false, options = {}) {
   if (!commandOnly) {
     ids.push("SELECT id FROM trips WHERE state='done' AND finished>=? AND coalesce(picked,start)<?")
     params.push(firstDay + 'T00:00', shift(firstDay, 1) + 'T00:00')
-    ids.push('SELECT id FROM (SELECT id FROM trips ' + history + ' ORDER BY id DESC LIMIT 50)')
-    params.push(...args)
+    // Keep scheduling rows above, even on requests that omit personal history.
+    if (!options.currentOnly) {
+      ids.push('SELECT id FROM (SELECT id FROM trips ' + history + ' ORDER BY id DESC LIMIT 50)')
+      params.push(...args)
+    }
   }
   const archive = all || management
   const browsingPast = !archive && user?.hr && firstDay < now.slice(0, 10)
@@ -251,6 +266,7 @@ export async function snapshot(db, now, all = false, options = {}) {
     now,
     past,
     revision: clock.results[0].version,
+    currentOnly: options.currentOnly,
     policy,
     cars: cars.results,
     issues: issues.results,
@@ -397,7 +413,13 @@ export function board(d, user, day) {
         })
       return { ...c, status, alerts, slots }
     })
-  const mine = trips.filter((t) => t.uid === user.id && !t.identityBlocked)
+  // Completed trips may be needed for the day's slots, not for a personal status update.
+  const mine = trips.filter(
+    (t) =>
+      t.uid === user.id &&
+      !t.identityBlocked &&
+      (!d.currentOnly || live.includes(t.state) || t.state === 'sendfailed')
+  )
   return {
     user,
     approvalRequired: true,

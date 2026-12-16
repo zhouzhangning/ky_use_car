@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { api } from './api'
 import Modal from './Modal.vue'
-import { b, load, show } from './store'
+import { b, load, show, state } from './store'
 import { full, num, message } from './format'
 
 type Exception = {
@@ -34,21 +34,36 @@ function openClose(t: Exception) {
   verified.value = false
   closing.value = t
 }
-let timer = 0
+let checking = false
 async function refresh() {
-  if (document.hidden || busy.value || closing.value) return
+  if (document.hidden || busy.value || closing.value || checking) return
+  checking = true
   try {
     data.value = await api<Review>('hr/review')
     error.value = ''
   } catch (e) {
     error.value = message(e)
+  } finally {
+    checking = false
   }
 }
+watch(
+  () => state.idle,
+  (idle, _, cleanup) => {
+    if (!idle) refresh()
+    const timer = window.setInterval(refresh, idle ? 300000 : 60000)
+    cleanup(() => window.clearInterval(timer))
+  },
+  { immediate: true }
+)
 onMounted(() => {
-  refresh()
-  timer = window.setInterval(refresh, 60000)
+  document.addEventListener('visibilitychange', refresh)
+  window.addEventListener('online', refresh)
 })
-onUnmounted(() => window.clearInterval(timer))
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', refresh)
+  window.removeEventListener('online', refresh)
+})
 async function handle(id: number, operation: string) {
   if (busy.value) return
   const t = closing.value

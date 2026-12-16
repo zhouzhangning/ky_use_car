@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { b, show, state, focus, load, navigate } from './store'
+import { b, show, state, focus, refresh, navigate } from './store'
 import { range, num, dayShift, dayName, time, tone, full } from './format'
 import SyncPanel from './SyncPanel.vue'
 import Calendar from './Calendar.vue'
@@ -67,7 +67,7 @@ function setFilter(key: string) {
     </div>
     <div class="actions">
       <small class="updated">{{ dayName(b.now.slice(0, 10)) }}　{{ time(b.now) }} 更新</small>
-      <button @click="load()">
+      <button :disabled="state.loading || state.refreshing || state.busy" @click="refresh">
         <Icon name="RefreshCw" />
         刷新
       </button>

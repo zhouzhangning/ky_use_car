@@ -12,6 +12,9 @@ export const state = reactive({
   tab: 'apply' as Tab,
   focus: '',
   busy: false,
+  loading: false,
+  refreshing: false,
+  idle: false,
   warning: '',
   ready: false,
   calendar: false,
@@ -65,6 +68,7 @@ export async function start() {
   // state as well as checking the owner of any saved draft below.
   if (b.user && b.user.id !== c.user?.id) {
     generation++
+    state.loading = false
     state.ready = false
     state.focus = state.warning = ''
     state.calendar = state.month = false
@@ -114,9 +118,18 @@ export function initDraft() {
 const personal = (tab: Tab) => cloud && (tab === 'apply' || tab === 'mine')
 export async function load(tab: Tab = state.tab) {
   const id = ++generation
+  state.loading = true
+  try {
+    await readBoard(tab, id)
+  } finally {
+    if (id === generation) state.loading = false
+  }
+}
+async function readBoard(tab: Tab, id: number) {
   const next = await api<Board>(
     'board?day=' +
       encodeURIComponent(state.focus) +
+      (cloud ? '&current=1' : '') +
       (cloud && tab === 'cars' ? '&management=1' : personal(tab) ? '&scope=personal' : '')
   )
   if (id !== generation) return
@@ -151,10 +164,16 @@ export async function load(tab: Tab = state.tab) {
   state.warning = ''
   state.ready = true
 }
-let syncing = false
 export async function refresh() {
-  if (!state.ready || state.busy || syncing || (phone && (document.hidden || reconnect.value))) return
-  syncing = true
+  if (
+    !state.ready ||
+    state.busy ||
+    state.loading ||
+    state.refreshing ||
+    (phone && (document.hidden || reconnect.value))
+  )
+    return
+  state.refreshing = true
   try {
     if (document.hidden || popup.value || state.tab === 'log' || state.month || state.calendar) {
       const n = generation
@@ -164,7 +183,7 @@ export async function refresh() {
   } catch {
     state.warning = '网络连接异常，请刷新后核对还车时间和最新状态。'
   } finally {
-    syncing = false
+    state.refreshing = false
   }
 }
 export async function navigate(tab: Tab) {

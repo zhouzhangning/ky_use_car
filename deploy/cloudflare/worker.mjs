@@ -20,7 +20,7 @@ import {
   reconcile,
 } from './approval.mjs'
 import { body, nowChina, check, number, Fault, stmt, row } from './common.mjs'
-import { command, history, choices, board, reminders, monthData, snapshot } from './fleet.mjs'
+import { command, history, myHistory, choices, board, reminders, monthData, snapshot } from './fleet.mjs'
 import { statistics } from './statistics.mjs'
 import { calendar, reportData } from './reports.mjs'
 async function business(req, url, user, env, ctx) {
@@ -68,6 +68,10 @@ async function business(req, url, user, env, ctx) {
     )
   }
   if (q.get('scope') === 'personal') user = { ...user, hr: false, admin: false }
+  if (route === 'mine/history') {
+    check(!url.search, '仅可查看本人记录。')
+    return Response.json({ owner: user.id, trips: await myHistory(db, now, user, team(env)) })
+  }
   if (route.startsWith('hr/')) check(user.hr, '无权操作。', 403)
   if (route === 'hr/people') return Response.json(await members(env, user, q))
   const id = () => number(q.get('id'))
@@ -114,6 +118,7 @@ async function business(req, url, user, env, ctx) {
     user,
     day,
     multi: team(env),
+    currentOnly: route === 'hr/choices' || (route === 'board' && q.get('current') === '1'),
     assignment: route === 'hr/choices' ? id() : null,
     overdue: route === 'hr/choices' && q.get('handover') === 'overdue',
     management: user.hr && q.get('management') === '1',
@@ -249,7 +254,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.2' : 'cloud-10.1',
+            version: auto ? 'cloud-10.3' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,

@@ -11,6 +11,8 @@ const suites = [
   ['pilot-config6'],
   ['team10'],
   ['team10', '--release'],
+  ['team10', '--refresh'],
+  ['refresh103-ui'],
   ['team10', '--login'],
   ['budget5'],
   ['booking-time'],

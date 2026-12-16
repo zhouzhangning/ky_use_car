@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { b, cfg, draft, start, refresh, navigate, show, state, popup, fail } from './store'
 import { keepDraft } from './phoneDraft'
+import { useCloudRefresh } from './cloudRefresh'
 import { api, identity, switchUser, reconnect, reconnectMessage } from './api'
 import { time, message, ongoing } from './format'
 import type { Tab } from './types'
@@ -89,6 +90,7 @@ async function scan() {
   }
 }
 let timer = 0
+if (cloud) useCloudRefresh()
 async function resumePage(event: PageTransitionEvent) {
   if (!phone || !event.persisted) return
   if (cfg.value?.user) return refresh()
@@ -101,9 +103,11 @@ async function resumePage(event: PageTransitionEvent) {
 }
 onMounted(async () => {
   try {
-    timer = window.setInterval(refresh, cloud ? 30000 : 15000)
-    document.addEventListener('visibilitychange', refresh)
-    window.addEventListener('online', refresh)
+    if (!cloud) {
+      timer = window.setInterval(refresh, 15000)
+      document.addEventListener('visibilitychange', refresh)
+      window.addEventListener('online', refresh)
+    }
     window.addEventListener('pageshow', resumePage)
     await start()
   } catch (e) {

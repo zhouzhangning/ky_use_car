@@ -248,6 +248,10 @@ async function run() {
   }
   await script(config.sql)
   assert.equal((await ready()).bootstrap, true)
+  if (process.argv.includes('--refresh')) {
+    const suite = await import('./refresh103.mjs')
+    return suite.run({ db, login, apply, ready })
+  }
   if (process.argv.includes('--release') || process.argv.includes('--login')) {
     const suite = process.argv.includes('--login')
       ? await import('./login101.mjs')

@@ -2,13 +2,15 @@
 import { requestId } from './mobile'
 import { computed, watch, ref } from 'vue'
 import { application, chooseDuration, chooseStart, timeCaption, timeProblem } from './bookingTime'
-import { b, cfg, state, navigate, draft, focus, show, submit, fail } from './store'
+import { b, cfg, state, navigate, draft, focus, show, submit, fail, refresh } from './store'
 import { dayName, time, indexOfDay, dayShift, shortDate, ongoing, message } from './format'
 import TripCard from './TripCard.vue'
+import TripHistory from './TripHistory.vue'
 import Timeline from './Timeline.vue'
 import Calendar from './Calendar.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
 import { available } from './avail'
+const cloud = import.meta.env.MODE === 'cloud'
 const active = computed(() => b.mine.filter(ongoing).sort((a, b) => a.start.localeCompare(b.start)))
 const closed = computed(() => b.mine.filter((t) => !ongoing(t)))
 const selected = computed(() => draft.value.start.slice(0, 10))
@@ -147,8 +149,11 @@ async function apply() {
       <p>
         {{
           state.tab === 'mine'
-            ? '进行中的申请和最近 50 笔记录' +
-              (cfg?.ding?.automatic ? ' · 用车号 ' + b.user.id.slice(0, 8) : '')
+            ? cfg?.ding?.automatic
+              ? '用车号 ' + b.user.id.slice(0, 8)
+              : cloud
+                ? '查看用车进度与记录'
+                : '进行中的申请和最近 50 笔记录'
             : b.approvalRequired && !company
               ? '审批通过即留档，无需派车和收车。'
               : retro
@@ -163,13 +168,24 @@ async function apply() {
         }}
       </p>
     </div>
-    <button
-      v-if="!b.approvalRequired || !active.some((t) => ['out', 'late'].includes(t.state))"
-      @click="show('issue')"
-    >
-      <Icon name="Wrench" />
-      上报异常
-    </button>
+    <div class="actions">
+      <button
+        v-if="cloud"
+        type="button"
+        :disabled="state.busy || state.loading || state.refreshing"
+        @click="refresh"
+      >
+        <Icon name="RefreshCw" />
+        刷新
+      </button>
+      <button
+        v-if="!b.approvalRequired || !active.some((t) => ['out', 'late'].includes(t.state))"
+        @click="show('issue')"
+      >
+        <Icon name="Wrench" />
+        上报异常
+      </button>
+    </div>
   </div>
   <section v-if="state.tab === 'mine'" class="panel">
     <div class="section">
@@ -186,7 +202,8 @@ async function apply() {
       <TripCard v-for="t in active" :trip="t" :key="t.id" />
       <div v-if="!active.length" class="empty">暂无进行中的申请</div>
     </div>
-    <details v-if="closed.length" :open="!active.length">
+    <TripHistory v-if="cloud" :key="b.user.id" :active="active" />
+    <details v-else-if="closed.length" :open="!active.length">
       <summary class="past-list">已结束 · {{ closed.length }}</summary>
       <div class="mine-grid">
         <TripCard v-for="t in closed" :key="t.id" :trip="t" />

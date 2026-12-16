@@ -402,6 +402,11 @@ try {
   await cmd('receive', { id: 9000, rev: 3, keys: 1 })
   assert.equal((await read()).mine.find((t) => t.id === 9000).state, 'done')
   assert.equal((await read()).mine.find((t) => t.id === 9000).person, '周宁')
+  const current = await call('board?current=1')
+  assert.ok(!current.mine.some((t) => t.id === 9000))
+  const archived = (await call('mine/history')).trips.find((t) => t.id === 9000)
+  assert.equal(archived.state, 'done')
+  assert.equal(archived.person, '周宁')
   assert.equal(earlier, starts)
   for (const [index, method] of ['private', 'other'].entries()) {
     const day = '2020-04-0' + (index + 1)
