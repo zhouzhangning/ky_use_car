@@ -36,6 +36,7 @@ const verifying = ref(false)
 const suspended = ref(false)
 const denied = ref(false)
 const signedOut = ref(inDingTalk && location.hash === '#signed-out')
+const preferAuthorization = computed(() => !!error.value && !denied.value && !signedOut.value)
 const problems: Record<string, string> = {
   state: '授权已过期或窗口不匹配，请重新扫码。',
   cancelled: '授权已取消，可以重新扫码。',
@@ -272,22 +273,31 @@ async function logout() {
       </p>
       <p v-else>用手机钉钉扫描电脑上的授权码。首次登录需在电脑上确认钉钉身份。</p>
       <button
-        v-if="cfg.ding.workbench"
+        v-if="!denied && (!cfg.ding.workbench || preferAuthorization)"
         type="button"
         class="primary"
+        :disabled="scanning"
+        @click="scan"
+      >
+        {{ scanning ? '正在打开钉钉…' : phone ? '钉钉授权登录' : '钉钉扫码登录' }}
+      </button>
+      <button
+        v-if="cfg.ding.workbench"
+        type="button"
+        :class="preferAuthorization ? 'plain' : 'primary'"
         :disabled="scanning"
         @click="enter()"
       >
         {{ signedOut ? '使用当前钉钉账号登录' : '重新确认钉钉身份' }}
       </button>
       <button
-        v-if="!denied"
+        v-if="cfg.ding.workbench && !denied && !preferAuthorization"
         type="button"
-        :class="cfg.ding.workbench ? 'plain' : 'primary'"
+        class="plain"
         :disabled="scanning"
         @click="scan"
       >
-        {{ scanning ? '正在打开钉钉…' : phone ? '钉钉授权登录' : '钉钉扫码登录' }}
+        {{ scanning ? '正在打开钉钉…' : '钉钉授权登录' }}
       </button>
       <small v-if="cfg.ding.test || !cloud">
         {{

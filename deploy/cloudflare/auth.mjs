@@ -155,7 +155,10 @@ async function workbenchLogin(req, env, previous, openBoard) {
         missing: '未在企业通讯录中找到当前员工。',
         department: '无法确定所属部门，请联系管理员。',
         conflict: '员工身份与原绑定不一致，请联系管理员核对。',
-      }[member] || '未能自动确认钉钉身份，请重试或使用授权登录。'
+        token: '钉钉未能验证本次免登码。请点「钉钉授权登录」继续。',
+        info: '钉钉返回的员工身份信息不完整。请点「钉钉授权登录」继续。',
+        directory: '暂时无法核验钉钉通讯录。请稍后重试或联系管理员。',
+      }[member] || '无法确认当前账号的用车权限，请联系管理员。'
     const headers = new Headers()
     if (!retryable && previous) {
       await stmt(env.DB, 'DELETE FROM sessions WHERE id=?', previous.id).run()

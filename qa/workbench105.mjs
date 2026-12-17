@@ -126,18 +126,25 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
     })
   )
   const dist = resolve(import.meta.dirname, '../frontend/dist-cloud')
+  const home = await worker.fetch(new Request(site + '/'), {
+    ...env,
+    ASSETS: { fetch: async () => new Response('', { headers: { 'Content-Type': 'text/html' } }) },
+  })
+  assert.ok(home.headers.has('content-security-policy'))
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     headless: true,
   })
   try {
-    for (const width of [390, 1360]) {
+    for (const [platform, width, ua] of [
+      ['android', 390, 'Linux; Android 14'],
+      ['ios', 393, 'iPhone; CPU iPhone OS 17_5 like Mac OS X'],
+      ['harmony', 400, 'OpenHarmony 5.0; ArkWeb'],
+      ['pc', 1360, 'Windows NT 10.0; Win64; x64'],
+    ]) {
       const page = await browser.newPage({
         viewport: { width, height: 844 },
-        userAgent:
-          (width === 390
-            ? 'Mozilla/5.0 (Linux; Android 14) Mobile'
-            : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)') + ' DingTalk/7.6',
+        userAgent: 'Mozilla/5.0 (' + ua + ') AppleWebKit/537.36 DingTalk/7.6.0',
       })
       page.setDefaultTimeout(16000)
       const errors = [],
@@ -149,17 +156,58 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
       const ordinary = 'entry' + width
       patches[ordinary] = { name: '测试员工' }
       page.on('pageerror', (e) => errors.push(e.message))
-      // Exercise the actual bundled JSAPI adapter. Only replace the host's native calls.
-      await page.addInitScript(() => {
-        window.__useNativeSDK = true
-        window.__ddSDK = {
-          setAPI() {},
-          async invokeAPI(name, { corpId, clientId }) {
-            if (name !== 'runtime.permission.requestAuthCodeV2') throw Error('unexpected JSAPI')
-            return { code: await window.mockAuthorize(corpId, clientId) }
-          },
+      // Leave SDK construction, platform discovery and bridge startup to the production bundle.
+      // Only replace what the host app exposes to the webview.
+      await page.addInitScript((os) => {
+        const request = async (name, { corpId, clientId }) => {
+          if (name !== 'runtime.permission.requestAuthCodeV2') throw Error('unexpected JSAPI')
+          return { code: await window.mockAuthorize(corpId, clientId) }
         }
-      })
+        const bad = { errorCode: '2', errorMessage: 'unavailable' }
+        if (os === 'android') {
+          window.nuva = {
+            require: () => (success, fail, group, api, data) =>
+              request(group + '.' + api, data).then(success, () => fail(bad)),
+          }
+        } else if (os === 'ios') {
+          window.WebViewJavascriptBridge = {
+            init() {},
+            callHandler: (api, data, callback) =>
+              request(api, data).then(
+                (result) => callback({ errorCode: '0', result }),
+                () => callback(bad)
+              ),
+          }
+        } else if (os === 'harmony') {
+          window.DingTalkJSBridge = {
+            init() {},
+            call: (api, data, callback) =>
+              request(api, data).then(
+                (body) => callback({ success: true, body }),
+                () => callback({ success: false, body: bad })
+              ),
+          }
+        } else {
+          const hostOrigin = 'https://test.dingtalk.com'
+          window.name = JSON.stringify({ containerId: 'qa', hostOrigin, hostVersion: '7.6.0' })
+          window.dingtalk = { platform: { invokeAPI() {} } }
+          const post = window.postMessage.bind(window)
+          window.postMessage = (data, origin, ...rest) => {
+            if (origin !== hostOrigin || data?.type !== 'request') return post(data, origin, ...rest)
+            const send = (success, body) =>
+              window.dispatchEvent(
+                new MessageEvent('message', {
+                  origin: hostOrigin,
+                  data: { type: 'response', msgId: data.msgId, success, body },
+                })
+              )
+            request(data.methodName, data.body).then(
+              (x) => send(true, x),
+              () => send(false, bad)
+            )
+          }
+        }
+      }, platform)
       await page.exposeFunction('mockAuthorize', (org, client) => {
         calls++
         if (org !== env.CORP_ID || client !== env.CLIENT_ID) errors.push('unexpected app or org')
@@ -181,8 +229,10 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           errors.push('unexpected host')
           return route.abort()
         }
-        if (path === '/' || path === '/icons.svg' || path.startsWith('/assets/'))
-          return route.fulfill({ path: dist + (path === '/' ? '/index.html' : path) })
+        if (path === '/')
+          return route.fulfill({ path: dist + '/index.html', headers: Object.fromEntries(home.headers) })
+        if (path === '/icons.svg' || path.startsWith('/assets/'))
+          return route.fulfill({ path: dist + path })
         paths.push(path)
         if (path.includes('commands')) errors.push('unexpected command')
         const response = await worker.fetch(
@@ -213,10 +263,28 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           document.dispatchEvent(new Event('visibilitychange'))
         }, value)
       await page.goto(site)
+      await page.locator('.account b span, .login [role=alert]').first().waitFor()
+      assert.equal(
+        calls,
+        1,
+        platform +
+          ' native calls, page: ' +
+          (await page.locator('.login [role=alert]').allTextContents()).join(' ')
+      )
       await identity('员工root')
       await btn('今日调度').waitFor()
       assert.equal(calls, 1)
       assert.ok(!paths.includes('/api/v1/board'))
+      if (platform === 'ios' || platform === 'harmony') {
+        await page.reload()
+        await identity('员工root')
+        assert.equal(calls, 2)
+        assert.equal(oauth, 0)
+        assert.deepEqual(errors, [])
+        await page.close()
+        console.log('PASS real JSAPI platform adapter, open and reopen', platform)
+        continue
+      }
       await page.reload()
       await identity('员工root')
       assert.equal(calls, 2)
@@ -270,7 +338,8 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
       assert.equal(await page.locator('main').count(), 0)
       broken = true
       await page.goto(site)
-      await page.getByText(/未能自动确认钉钉身份/).waitFor()
+      await page.getByText(/未能从钉钉客户端取得免登码/).waitFor()
+      assert.equal(await page.locator('.login button.primary').innerText(), '钉钉授权登录')
       assert.equal(oauth, 0)
       await btn('钉钉授权登录').click()
       await identity('测试员工')

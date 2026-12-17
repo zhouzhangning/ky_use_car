@@ -51,7 +51,7 @@ async function authorizeDing(ding: NonNullable<Config['ding']>) {
   } catch {
     throw new Error(
       ding.workbench
-        ? '未能自动确认钉钉身份，请重试或使用授权登录。'
+        ? '未能从钉钉客户端取得免登码。请点「钉钉授权登录」继续。'
         : '没有取得钉钉授权，请检查网络、应用可见范围和客户端版本。'
     )
   } finally {
