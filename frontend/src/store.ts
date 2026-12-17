@@ -65,6 +65,9 @@ export async function start(mode: 'auto' | 'manual' | 'resume' = 'auto') {
   state.loading = false
   state.pendingTab = state.failedTab = null
   const previous = cfg.value?.user
+  // Start loading the adapter alongside config. Only authorizeDing can request a
+  // code, after checking the server configuration and the selected organization.
+  if (inDingTalk && mode === 'auto') void import('./dingBridge').catch(() => {})
   let { initialBoard, ...c } = await config()
   if (phone && (!c.ding?.scan || (!cloud && !c.ding.test) || c.service !== 'fleet-java-scan'))
     throw new Error('请检查用车服务配置。')

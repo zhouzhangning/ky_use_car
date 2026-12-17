@@ -60,6 +60,22 @@ export async function run(context) {
   const session = () =>
     row(db, 'SELECT id,until FROM sessions s JOIN user_sessions u ON s.id=u.session WHERE u.uid=?', uid)
   const original = await session()
+  const noDB = await worker.fetch(
+    new Request(site + '/api/v1/config', {
+      headers: { ...headers, Cookie: [...jar].map(([k, v]) => k + '=' + v).join('; ') },
+    }),
+    {
+      ...env,
+      DB: {
+        prepare() {
+          throw Error('guest bootstrap should not read a session')
+        },
+      },
+    }
+  )
+  assert.equal(noDB.status, 200)
+  const guest = await noDB.json()
+  assert.ok(guest.ding.workbench && !guest.user && !guest.initialBoard)
   await enter()
   await enter(ticket, 503)
   assert.equal((await enter(request('person'))).user.id, uid)
@@ -154,6 +170,10 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
         calls = 0,
         oauth = 0
       const ordinary = 'entry' + width
+      let adapterRequested
+      const adapterStarted = new Promise((resolve) => {
+        adapterRequested = resolve
+      })
       patches[ordinary] = { name: '测试员工' }
       page.on('pageerror', (e) => errors.push(e.message))
       // Leave SDK construction, platform discovery and bridge startup to the production bundle.
@@ -231,8 +251,17 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
         }
         if (path === '/')
           return route.fulfill({ path: dist + '/index.html', headers: Object.fromEntries(home.headers) })
+        if (path.startsWith('/assets/dingBridge-')) adapterRequested(true)
         if (path === '/icons.svg' || path.startsWith('/assets/'))
           return route.fulfill({ path: dist + path })
+        if (path === '/api/v1/config' && !paths.includes(path)) {
+          const concurrent = await Promise.race([
+            adapterStarted,
+            new Promise((resolve) => setTimeout(resolve, 3500, false)),
+          ])
+          if (!concurrent || calls !== 0)
+            errors.push('SDK must load during config, but cannot authorize yet')
+        }
         paths.push(path)
         if (path.includes('commands')) errors.push('unexpected command')
         const response = await worker.fetch(

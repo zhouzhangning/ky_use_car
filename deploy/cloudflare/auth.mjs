@@ -317,29 +317,25 @@ export async function authorize(req, env, url, run, openBoard) {
   if (write && path === '/api/v1/scan/start') return start(req, env, url)
   const id = await read(req, env, loginCookie)
   const headers = new Headers()
+  const opening = !write && path === '/api/v1/config'
+  const workbench = opening && automatic(env) && req.headers.get('x-fleet-entry') === 'dingtalk'
+  let confirmed = false
+  if (opening && automatic(env)) {
+    const attempt = id && (await read(req, env, guestCookie))
+    confirmed = !!attempt && attempt === (await sign(env, 'oauth:' + id))
+    // Without a signed OAuth return the old session may belong to someone else.
+    // Defer its lookup to the native login request. Only public config is allowed here.
+    if (workbench && !confirmed) return config(req, env, null, null, undefined, headers, true)
+  }
   let s = id && (await row(env.DB, 'SELECT * FROM sessions WHERE id=? AND until>?', id, Date.now()))
   if (write && path === '/api/v1/dingtalk/login') {
     check(automatic(env) && !url.search, '该入口未启用。', 404)
     return workbenchLogin(req, env, s, openBoard)
   }
-  if (!write && path === '/api/v1/config') {
-    if (automatic(env)) {
-      const attempt = await read(req, env, guestCookie)
-      const confirmed = s && attempt && attempt === (await sign(env, 'oauth:' + s.id))
-      if (confirmed) headers.append('Set-Cookie', cookie(guestCookie, '', 0))
-      else if (req.headers.get('x-fleet-entry') === 'dingtalk')
-        return config(req, env, null, null, undefined, headers, true)
-    }
+  if (opening) {
+    if (confirmed && s) headers.append('Set-Cookie', cookie(guestCookie, '', 0))
     const who = await current(env, s)
-    return config(
-      req,
-      env,
-      who ? s : null,
-      who,
-      openBoard,
-      headers,
-      automatic(env) && req.headers.get('x-fleet-entry') === 'dingtalk'
-    )
+    return config(req, env, who ? s : null, who, openBoard, headers, workbench)
   }
   if (!s) s = await recover(req, env, url, headers)
   const actor = await current(env, s)

@@ -273,7 +273,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.6.1' : 'cloud-10.1',
+            version: auto ? 'cloud-10.6.2' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
