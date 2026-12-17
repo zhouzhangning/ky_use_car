@@ -137,13 +137,16 @@ async function createSession(env, member, headers, previous = null) {
   await attach(env, headers, loginCookie, sid, 28800)
   return { id: sid }
 }
-async function workbenchLogin(req, env, previous, openBoard) {
+async function workbenchLogin(req, env, id, openBoard) {
   const guest = await read(req, env, guestCookie)
   check(guest && req.headers.get('x-csrf-token') === (await csrf(env, guest)), '请重新打开应用。', 401)
   const { corpId, code } = await body(req)
   check(corpId === env.CORP_ID, '请切换到应用所属企业。', 403)
   check(typeof code === 'string' && /^[^\s\x00-\x1f]{1,1024}$/.test(code), '免登授权码无效。')
-  const member = await workbenchMember(env, code)
+  const [previous, member] = await Promise.all([
+    id && row(env.DB, 'SELECT * FROM sessions WHERE id=? AND until>?', id, Date.now()),
+    workbenchMember(env, code),
+  ])
   if (typeof member === 'string') {
     const retryable = ['token', 'directory', 'info'].includes(member)
     const error =
@@ -207,6 +210,34 @@ async function start(req, env, url) {
   return Response.json({
     url: 'https://login.dingtalk.com/oauth2/auth?' + query.toString().replaceAll('+', '%20'),
   })
+}
+// A normal workbench launch can carry the same guest configuration as GET /config.
+// Never consume or overwrite a pending OAuth attempt, even if a login cookie exists.
+export async function workbenchHome(req, env, asset) {
+  if (
+    asset.status !== 200 ||
+    !asset.headers.get('content-type')?.startsWith('text/html') ||
+    req.headers.get('cookie')?.includes(guestCookie + '=') ||
+    req.headers.get('sec-fetch-site') === 'cross-site' ||
+    (req.headers.has('origin') && req.headers.get('origin') !== new URL(req.url).origin) ||
+    /prefetch/i.test(req.headers.get('sec-purpose') || req.headers.get('purpose') || '')
+  )
+    return asset
+  const html = await asset.text()
+  const headers = new Headers({ 'Content-Type': 'text/html; charset=UTF-8' })
+  const marker = /<!--fleet-preload:([\w.,/-]+)-->/
+  if (!marker.test(html)) return new Response(html, { headers })
+  const guest = await config(req, env, null, null, undefined, headers, true)
+  const entry = encodeURIComponent(await guest.text())
+  const page = html.replace(marker, (_, files) => {
+    const links = files
+      .split(',')
+      .filter((file) => /^assets\/[\w-]+\.js$/.test(file))
+      .map((file) => `<link rel="modulepreload" crossorigin href="/${file}">`)
+      .join('')
+    return links + `<meta name="fleet-entry" content="${entry}">`
+  })
+  return new Response(page, { headers })
 }
 const importPublic = (s) =>
   crypto.subtle.importKey('spki', decode(s), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
@@ -327,11 +358,11 @@ export async function authorize(req, env, url, run, openBoard) {
     // Defer its lookup to the native login request. Only public config is allowed here.
     if (workbench && !confirmed) return config(req, env, null, null, undefined, headers, true)
   }
-  let s = id && (await row(env.DB, 'SELECT * FROM sessions WHERE id=? AND until>?', id, Date.now()))
   if (write && path === '/api/v1/dingtalk/login') {
     check(automatic(env) && !url.search, '该入口未启用。', 404)
-    return workbenchLogin(req, env, s, openBoard)
+    return workbenchLogin(req, env, id, openBoard)
   }
+  let s = id && (await row(env.DB, 'SELECT * FROM sessions WHERE id=? AND until>?', id, Date.now()))
   if (opening) {
     if (confirmed && s) headers.append('Set-Cookie', cookie(guestCookie, '', 0))
     const who = await current(env, s)

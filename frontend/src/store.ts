@@ -2,7 +2,17 @@ import { requestId } from './mobile'
 import { reactive, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { takeDraft, type Draft } from './phoneDraft'
-import { api, config, route, identity, reconnect, inDingTalk, LoginDenied } from './api'
+import {
+  api,
+  config,
+  route,
+  identity,
+  reconnect,
+  inDingTalk,
+  LoginDenied,
+  GuestExpired,
+  takeGuestEntry,
+} from './api'
 import type { Board, Config, Trip, Tab, DialogType, CommandData, Alert } from './types'
 import { message, ongoing } from './format'
 import { initialTime, syncTime } from './bookingTime'
@@ -58,7 +68,7 @@ async function authorizeDing(ding: NonNullable<Config['ding']>) {
     clearTimeout(timer)
   }
 }
-export async function start(mode: 'auto' | 'manual' | 'resume' = 'auto') {
+export async function start(mode: 'auto' | 'manual' | 'resume' = 'auto'): Promise<void> {
   generation++
   reads.clear()
   displayedPath = ''
@@ -68,7 +78,8 @@ export async function start(mode: 'auto' | 'manual' | 'resume' = 'auto') {
   // Start loading the adapter alongside config. Only authorizeDing can request a
   // code, after checking the server configuration and the selected organization.
   if (inDingTalk && mode === 'auto') void import('./dingBridge').catch(() => {})
-  let { initialBoard, ...c } = await config()
+  const guest = takeGuestEntry()
+  let { initialBoard, ...c } = await config(undefined, mode === 'auto' ? guest : undefined)
   if (phone && (!c.ding?.scan || (!cloud && !c.ding.test) || c.service !== 'fleet-java-scan'))
     throw new Error('请检查用车服务配置。')
   if (inDingTalk && c.ding?.workbench && !c.user) {
@@ -76,7 +87,14 @@ export async function start(mode: 'auto' | 'manual' | 'resume' = 'auto') {
     if (mode === 'manual') return
     const { corpId } = c.ding
     const code = await authorizeDing(c.ding)
-    ;({ initialBoard, ...c } = await config({ corpId, code }))
+    try {
+      ;({ initialBoard, ...c } = await config({ corpId, code }))
+    } catch (error) {
+      // Some webviews discard the navigation cookie. The one-shot tag is gone,
+      // so only this pre-exchange rejection can retry once with a fresh code.
+      if (guest && error instanceof GuestExpired) return start('auto')
+      throw error
+    }
     if (!c.user || !c.ding?.workbench) throw new Error('未能建立登录会话，请重试。')
   } else if (c.ding && !c.ding.scan) {
     // Re-check the active DingTalk account on every launch, even in a reused webview.

@@ -1,8 +1,8 @@
 # 用车申请Plus
 
-**cloud-10.6.2** 在 10.6.1 [免登修复](deploy/pilot/workbench105.md)的基础上并行加载钉钉组件与登录配置，省去重开时一次重复的会话查询。从 10.6 更新无需改库。
+**cloud-10.6.3** 优化[钉钉工作台免登](deploy/pilot/workbench105.md)。正常打开时，公开配置随首页返回，钉钉组件与主程序同时下载。每次仍核对当前账号和权限。从 10.6 更新无需改库。
 
-从 10.2 至 10.5 升级到 **cloud-10.6.2** 时，请先在公司自动登记库执行更新后的 [enrollment.sql](deploy/pilot/enrollment.sql)，支持[线下借车](deploy/pilot/loans106.md)和[钉钉工作台免登](deploy/pilot/workbench105.md)。保留 10.4 的[打开和切页提速](deploy/pilot/perf104.md)和 10.3 的[按状态刷新与个人记录](deploy/pilot/refresh103.md)。还在使用 10.1 的团队请先阅读[网页角色与升级步骤](deploy/pilot/roles102.md)。云端版使用 Vue 3、TypeScript、Cloudflare Workers 和 D1。仓库同时保留早期 Java 扫码版及其独立数据库脚本。
+从 10.2 至 10.5 升级到 **cloud-10.6.3** 时，请先在公司自动登记库执行更新后的 [enrollment.sql](deploy/pilot/enrollment.sql)，支持[线下借车](deploy/pilot/loans106.md)和[钉钉工作台免登](deploy/pilot/workbench105.md)。保留 10.4 的[打开和切页提速](deploy/pilot/perf104.md)和 10.3 的[按状态刷新与个人记录](deploy/pilot/refresh103.md)。还在使用 10.1 的团队请先阅读[网页角色与升级步骤](deploy/pilot/roles102.md)。云端版使用 Vue 3、TypeScript、Cloudflare Workers 和 D1。仓库同时保留早期 Java 扫码版及其独立数据库脚本。
 
 首次部署请从[钉钉自动登记与团队接入](deploy/pilot/cloud10.md)开始。管理员指定开放范围，员工首次登录时自动登记。系统管理员可在车队管理中同步、停用、恢复和调整 HR 权限。
 

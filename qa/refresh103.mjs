@@ -9,7 +9,7 @@ export async function run({ db, login, apply, ready }) {
   const afterLogin = Date.now()
   const uid = staff.user.id
   const history = () => staff.call('mine/history')
-  assert.equal((await ready()).version, 'cloud-10.6.2')
+  assert.equal((await ready()).version, 'cloud-10.6.3')
   assert.deepEqual(await history(), { owner: uid, trips: [] })
   const { id } = await apply(staff)
   await stmt(

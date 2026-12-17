@@ -7,6 +7,7 @@ export const reconnect = ref(false)
 export const expiredRead = ref(false)
 export const inDingTalk = import.meta.env.MODE === 'cloud' && /DingTalk/i.test(navigator.userAgent)
 export class LoginDenied extends Error {}
+export class GuestExpired extends Error {}
 export const reconnectMessage = ref('')
 const key = 'fleet5-user'
 const routes: Record<string, string> = {
@@ -25,8 +26,32 @@ export function switchUser(id: string) {
   sessionStorage.setItem(key, id)
   location.reload()
 }
-export async function config(login?: CommandData) {
-  const cfg = await api<Config & { initialBoard?: Board }>(login ? 'dingtalk/login' : 'config', login)
+export function takeGuestEntry() {
+  if (!inDingTalk) return
+  const tag = document.querySelector<HTMLMetaElement>('meta[name="fleet-entry"]')
+  if (!tag) return
+  tag.remove()
+  try {
+    const c: Config = JSON.parse(decodeURIComponent(tag.content))
+    if (
+      c.mode === 'production' &&
+      c.user === null &&
+      !('initialBoard' in c) &&
+      c.ding?.automatic &&
+      c.ding.workbench &&
+      c.ding.scan &&
+      c.ding.corpId &&
+      c.ding.clientId &&
+      /^[a-f0-9]{64}$/.test(c.csrf)
+    )
+      return c
+  } catch {
+    // An incomplete page can still open via the original config endpoint.
+  }
+}
+type Startup = Config & { initialBoard?: Board }
+export async function config(login?: CommandData, guest?: Config) {
+  const cfg: Startup = guest ?? (await api<Startup>(login ? 'dingtalk/login' : 'config', login))
   csrf = cfg.csrf
   demo = cfg.mode === 'demo'
   if (demo && !sessionReady) {
@@ -73,6 +98,8 @@ async function response(path: string, data?: CommandData) {
     const error = await res.json().catch(() => ({}))
     if (path === 'dingtalk/login' && res.status === 403)
       throw new LoginDenied(error.error || '当前账号不能进入用车系统。')
+    if (path === 'dingtalk/login' && res.status === 401)
+      throw new GuestExpired(error.error || '请重新打开应用。')
     if (
       (res.status === 401 && !path.endsWith('login')) ||
       (res.status === 403 && path.startsWith('board?') && import.meta.env.MODE === 'cloud')

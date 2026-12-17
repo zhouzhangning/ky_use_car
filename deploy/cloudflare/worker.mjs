@@ -10,7 +10,7 @@ import {
   verifyApplicant,
   verifyRetry,
 } from './people.mjs'
-import { authorize } from './auth.mjs'
+import { authorize, workbenchHome } from './auth.mjs'
 import {
   configured,
   launch,
@@ -228,6 +228,8 @@ export default {
       ).includes(url.hostname)
     )
       return error(403, '无效的入口。')
+    const ready = () =>
+      !!(env.DB && env.DING_SECRET && validTenant(env) && /^[a-f0-9]{64}$/.test(env.SESSION_KEY))
     if (
       req.method === 'GET' &&
       (url.pathname === '/' ||
@@ -235,17 +237,19 @@ export default {
         /^\/assets\/[\w-]+\.(js|css)$/.test(url.pathname))
     ) {
       const file = url.pathname === '/' ? '/index.html' : url.pathname
-      return protect(await env.ASSETS.fetch(new Request(new URL(file, url.origin))), file)
+      const asset = await env.ASSETS.fetch(new Request(new URL(file, url.origin)))
+      if (
+        file === '/index.html' &&
+        /DingTalk/i.test(req.headers.get('user-agent') || '') &&
+        automatic(env) &&
+        ready()
+      )
+        return protect(await workbenchHome(req, env, asset))
+      return protect(asset, file)
     }
-    const ready = !!(
-      env.DB &&
-      env.DING_SECRET &&
-      validTenant(env) &&
-      /^[a-f0-9]{64}$/.test(env.SESSION_KEY)
-    )
     if (url.pathname === '/ready') {
       const dbReady =
-        ready &&
+        ready() &&
         !!(await row(
           env.DB,
           `SELECT id,maxAdvance,(SELECT method FROM schedule7 LIMIT 1),(SELECT retired FROM cars LIMIT 1),(SELECT plannedEnd FROM issues LIMIT 1),(SELECT nickname FROM sessions LIMIT 1) FROM policy WHERE id=1 AND (SELECT count(*) FROM sqlite_master WHERE name IN ('${directApproval(env) ? 'dispatch_guard7' : 'dispatch_requires_oa4'}','notices','directory','trip_oa_guard','driving_person4','jobs4','schedule7','extensions'))=8`
@@ -273,7 +277,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.6.2' : 'cloud-10.1',
+            version: auto ? 'cloud-10.6.3' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
@@ -286,7 +290,7 @@ export default {
         )
       )
     }
-    if (!ready) return error(503, '云端测试正在配置。')
+    if (!ready()) return error(503, '云端测试正在配置。')
     if (
       !['GET', 'POST'].includes(req.method) ||
       url.search.length > 4096 ||

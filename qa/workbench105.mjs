@@ -1,5 +1,6 @@
 // The browser runs the built app. Only DingTalk and its native bridge are simulated.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { row, stmt } from '../deploy/cloudflare/common.mjs'
@@ -142,11 +143,48 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
     })
   )
   const dist = resolve(import.meta.dirname, '../frontend/dist-cloud')
-  const home = await worker.fetch(new Request(site + '/'), {
-    ...env,
-    ASSETS: { fetch: async () => new Response('', { headers: { 'Content-Type': 'text/html' } }) },
-  })
+  const html = readFileSync(dist + '/index.html', 'utf8')
+  const homePage = (headers, template = html) =>
+    worker.fetch(new Request(site + '/', { headers }), {
+      ...env,
+      DB: {
+        prepare() {
+          throw Error('HTML must never read a session')
+        },
+      },
+      ASSETS: {
+        fetch: async () => new Response(template, { headers: { 'Content-Type': 'text/html' } }),
+      },
+    })
+  const home = await homePage({})
   assert.ok(home.headers.has('content-security-policy'))
+  assert.equal(await home.text(), html)
+  const uaHeader = { 'User-Agent': 'DingTalk/7.6.0' }
+  for (const headers of [
+    { Cookie: '__Host-FleetAttempt=pending' },
+    { 'Sec-Fetch-Site': 'cross-site' },
+    { Origin: 'https://other.example.invalid' },
+    { Purpose: 'prefetch' },
+  ]) {
+    const response = await homePage({ ...uaHeader, ...headers })
+    assert.equal(await response.text(), html)
+    assert.equal(response.headers.has('Set-Cookie'), false)
+  }
+  const legacy = await homePage(uaHeader, '<head></head>')
+  assert.equal(await legacy.text(), '<head></head>')
+  assert.equal(legacy.headers.has('Set-Cookie'), false)
+  const entry = await homePage(uaHeader)
+  assert.equal(entry.headers.get('Cache-Control'), 'private, no-store')
+  assert.equal(entry.headers.get('Content-Security-Policy'), home.headers.get('Content-Security-Policy'))
+  assert.match(entry.headers.get('Set-Cookie'), /^__Host-FleetAttempt=\S+; Path=\/; Secure; HttpOnly/)
+  const markup = await entry.text()
+  assert.match(markup, /rel="modulepreload" crossorigin href="\/assets\/dingBridge-/)
+  const guest = JSON.parse(decodeURIComponent(markup.match(/name="fleet-entry" content="([^"]+)"/)[1]))
+  assert.deepEqual(Object.keys(guest).sort(), ['accounts', 'csrf', 'ding', 'mode', 'service', 'user'])
+  assert.equal(guest.user, null)
+  assert.ok(guest.ding.workbench && guest.ding.automatic)
+  assert.ok(!markup.includes(env.SESSION_KEY) && !markup.includes(env.DING_SECRET))
+  console.log('PASS private guest HTML, no session reads, ordinary browser, OAuth, legacy and prefetch')
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     headless: true,
@@ -168,7 +206,10 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
       let employee = 'root',
         broken = false,
         calls = 0,
-        oauth = 0
+        oauth = 0,
+        dropCookie = false,
+        latency = 0,
+        originalPage = false
       const ordinary = 'entry' + width
       let adapterRequested
       const adapterStarted = new Promise((resolve) => {
@@ -249,19 +290,26 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           errors.push('unexpected host')
           return route.abort()
         }
-        if (path === '/')
-          return route.fulfill({ path: dist + '/index.html', headers: Object.fromEntries(home.headers) })
+        if (latency) await new Promise((resolve) => setTimeout(resolve, latency))
+        if (path === '/') {
+          const response = await homePage(originalPage ? {} : await req.allHeaders())
+          const out = Object.fromEntries(response.headers)
+          if (dropCookie) delete out['set-cookie']
+          const body = await response.text()
+          if (oauth && body.includes('name="fleet-entry"')) errors.push('OAuth cookie overwritten')
+          return route.fulfill({ body, headers: out })
+        }
         if (path.startsWith('/assets/dingBridge-')) adapterRequested(true)
-        if (path === '/icons.svg' || path.startsWith('/assets/'))
-          return route.fulfill({ path: dist + path })
-        if (path === '/api/v1/config' && !paths.includes(path)) {
+        if (path.startsWith('/assets/index-') && path.endsWith('.js') && !paths.length) {
           const concurrent = await Promise.race([
             adapterStarted,
             new Promise((resolve) => setTimeout(resolve, 3500, false)),
           ])
           if (!concurrent || calls !== 0)
-            errors.push('SDK must load during config, but cannot authorize yet')
+            errors.push('SDK must download alongside the main bundle without requesting a code')
         }
+        if (path === '/icons.svg' || path.startsWith('/assets/'))
+          return route.fulfill({ path: dist + path })
         paths.push(path)
         if (path.includes('commands')) errors.push('unexpected command')
         const response = await worker.fetch(
@@ -303,24 +351,70 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
       await identity('员工root')
       await btn('今日调度').waitFor()
       assert.equal(calls, 1)
-      assert.ok(!paths.includes('/api/v1/board'))
-      if (platform === 'ios' || platform === 'harmony') {
-        await page.reload()
-        await identity('员工root')
-        assert.equal(calls, 2)
-        assert.equal(oauth, 0)
-        assert.deepEqual(errors, [])
-        await page.close()
-        console.log('PASS real JSAPI platform adapter, open and reopen', platform)
-        continue
-      }
+      const loginPath = '/api/v1/dingtalk/login'
+      const openingPaths = () => paths.filter((path) => path !== '/api/v1/hr/review')
+      assert.deepEqual(openingPaths(), [loginPath])
+      assert.equal(await page.locator('meta[name="fleet-entry"]').count(), 0)
       await page.reload()
       await identity('员工root')
       assert.equal(calls, 2)
+      assert.deepEqual(openingPaths(), [loginPath, loginPath])
+      assert.ok(paths.includes('/api/v1/hr/review'), 'HR review should load independently')
+      if (platform === 'ios' || platform === 'harmony') {
+        dropCookie = platform === 'ios'
+        originalPage = platform === 'harmony'
+        await page.reload()
+        await identity('员工root')
+        assert.equal(calls, dropCookie ? 4 : 3)
+        assert.deepEqual(openingPaths().slice(2), [
+          ...(dropCookie ? [loginPath] : []),
+          '/api/v1/config',
+          loginPath,
+        ])
+        assert.equal(oauth, 0)
+        assert.deepEqual(errors, [])
+        await page.close()
+        console.log(
+          'PASS open, reopen, single request and',
+          dropCookie ? 'missing cookie' : 'legacy HTML',
+          platform
+        )
+        continue
+      }
       await page.context().clearCookies()
       await page.reload()
       await identity('员工root')
       assert.equal(calls, 3)
+      if (platform === 'android' && process.argv.includes('--timing')) {
+        // Alternate the old config round trip and optimized HTML with identical
+        // synthetic delays on every request. Both paths still verify the current user.
+        latency = 300
+        const normal = [],
+          optimized = []
+        for (const legacy of [true, false, false, true, true, false, false, true, true, false]) {
+          originalPage = legacy
+          const start = openingPaths().length
+          await page.reload({ waitUntil: 'domcontentloaded' })
+          const elapsed = await page.waitForFunction(() => {
+            if (document.querySelector('.account b span')?.textContent !== '员工root') return
+            const login = performance
+              .getEntriesByType('resource')
+              .find((r) => r.name.endsWith('/api/v1/dingtalk/login'))
+            if (login) return [Math.round(login.startTime), Math.round(performance.now())]
+          })
+          ;(legacy ? normal : optimized).push(await elapsed.jsonValue())
+          assert.deepEqual(
+            openingPaths().slice(start),
+            legacy ? ['/api/v1/config', loginPath] : [loginPath]
+          )
+        }
+        latency = 0
+        originalPage = false
+        console.log('Synthetic 300ms per request, [start login, visible account] (ms)', {
+          normal,
+          optimized,
+        })
+      }
       await hidden(true)
       await page.locator('main').waitFor({ state: 'detached' })
       employee = ordinary
