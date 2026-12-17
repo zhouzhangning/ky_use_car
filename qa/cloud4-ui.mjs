@@ -10,6 +10,7 @@ const { chromium } = require(
   })
 )
 const dist = resolve(import.meta.dirname, '../frontend/dist-cloud')
+const output = process.env.FLEET_QA_DIR || resolve(import.meta.dirname, '../../.cache')
 const now = '2026-12-13T14:22'
 const sample = {
   now,
@@ -92,7 +93,10 @@ try {
           csrf: 'mock',
           ding: { test, scan: true },
         })
-      if (p === '/api/v1/board') return send({ ...board(fixture, user), workNotices: true })
+      if (p === '/api/v1/board') {
+        const actor = url.searchParams.get('scope') === 'personal' ? { ...user, hr: false, admin: false } : user
+        return send({ ...board(fixture, actor), workNotices: true })
+      }
       if (p === '/api/v1/commands' && route.request().postDataJSON().action === 'apply') {
         applications.push(route.request().postDataJSON())
         return send({ id: 101, oa: 'review' })
@@ -168,7 +172,7 @@ try {
         await fit()
         if (width === 360)
           await page.screenshot({
-            path: resolve(import.meta.dirname, '../../.cache/cloud7-receive.png'),
+            path: resolve(output, 'cloud7-receive.png'),
           })
         await dialog.locator('button.primary').click()
         await dialog.waitFor({ state: 'hidden' })
@@ -211,7 +215,7 @@ try {
       await form.getByText('现在出发', { exact: true }).click()
       if (width === 390)
         await page.screenshot({
-          path: resolve(import.meta.dirname, '../../.cache/cloud81-employee.png'),
+          path: resolve(output, 'cloud81-employee.png'),
         })
       await other.click()
       await note.fill('  ')
@@ -230,7 +234,7 @@ try {
       await form.getByText('实际归还', { exact: true }).waitFor()
       await fit()
       if (width === 390)
-        await page.screenshot({ path: resolve(import.meta.dirname, '../../.cache/cloud81-other.png') })
+        await page.screenshot({ path: resolve(output, 'cloud81-other.png') })
       if (width === 360) await own.click()
       if (width === 320) {
         await form.locator('[name=startDay]').fill('2026-12-13')
@@ -308,10 +312,10 @@ try {
         archived ? '确认并归档' : delayed ? '登记占用并保留停用' : '确认补派'
       )
       if (delayed)
-        await page.screenshot({ path: resolve(import.meta.dirname, '../../.cache/cloud82-late.png') })
+        await page.screenshot({ path: resolve(output, 'cloud82-late.png') })
       if (archived) await page.waitForTimeout(350) // Let the native required-field hint fade.
       if (archived)
-        await page.screenshot({ path: resolve(import.meta.dirname, '../../.cache/cloud81-hr.png') })
+        await page.screenshot({ path: resolve(output, 'cloud81-hr.png') })
       await fit()
       await commit.click()
       await dialog.waitFor({ state: 'hidden' })
@@ -327,7 +331,7 @@ try {
         assert.equal(received, undefined)
         await dialog.locator('[name=keys]').check()
         await fit()
-        await page.screenshot({ path: resolve(import.meta.dirname, '../../.cache/cloud82-resolve.png') })
+        await page.screenshot({ path: resolve(output, 'cloud82-resolve.png') })
         await dialog.getByRole('button', { name: '确认处理' }).click()
         await dialog.waitFor({ state: 'hidden' })
         assert.equal(received.action, 'resolve')

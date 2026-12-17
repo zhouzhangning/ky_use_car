@@ -14,3 +14,35 @@ WHEN OLD.ding IS NOT NEW.ding AND EXISTS(SELECT 1 FROM member_sync WHERE uid=OLD
 BEGIN
   SELECT RAISE(ABORT,'bound member cannot be reassigned');
 END;
+-- Workbench-first employees may later use the OAuth entry. Neither identity can be reassigned.
+CREATE TABLE IF NOT EXISTS workbench_web105(
+  uid TEXT PRIMARY KEY REFERENCES directory(uid),
+  login_hash TEXT NOT NULL UNIQUE
+);
+CREATE TRIGGER IF NOT EXISTS workbench_link105 BEFORE INSERT ON workbench_web105
+WHEN EXISTS(SELECT 1 FROM directory WHERE login_hash=NEW.login_hash)
+  OR NOT EXISTS(SELECT 1 FROM directory WHERE uid=NEW.uid AND login_hash LIKE 'workbench:%')
+BEGIN
+  SELECT RAISE(ABORT,'invalid web login binding');
+END;
+CREATE TRIGGER IF NOT EXISTS workbench_lock105 BEFORE UPDATE ON workbench_web105
+BEGIN
+  SELECT RAISE(ABORT,'web login cannot be reassigned');
+END;
+CREATE TRIGGER IF NOT EXISTS workbench_unique105 BEFORE INSERT ON directory
+WHEN EXISTS(SELECT 1 FROM workbench_web105 WHERE login_hash=NEW.login_hash)
+BEGIN
+  SELECT RAISE(ABORT,'web login already bound');
+END;
+-- Temporary vehicle occupancy outside OA. Expiry is calculated from the clock.
+CREATE TABLE IF NOT EXISTS offline_loans(
+  id INTEGER PRIMARY KEY,
+  car INTEGER NOT NULL REFERENCES cars(id),
+  start TEXT NOT NULL,
+  end TEXT NOT NULL CHECK(end>start),
+  note TEXT NOT NULL,
+  manager TEXT NOT NULL,
+  rev INTEGER NOT NULL DEFAULT 1,
+  released TEXT
+);
+CREATE INDEX IF NOT EXISTS loan_end106 ON offline_loans(end,car);

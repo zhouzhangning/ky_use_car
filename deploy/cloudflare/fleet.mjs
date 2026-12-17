@@ -9,7 +9,14 @@ import {
   unsettledFilings,
 } from './schedule.mjs'
 import { check, stmt, row, text, number, hash } from './common.mjs'
-import { displayNames, bindIdentity, directApproval, memberMatches, team } from './identity.mjs'
+import {
+  automatic,
+  displayNames,
+  bindIdentity,
+  directApproval,
+  memberMatches,
+  team,
+} from './identity.mjs'
 import { carChange, dutyEnabled, dutyNotice } from './dispatch-notices.mjs'
 export const labels = {
   approving: '钉钉审批中',
@@ -130,6 +137,9 @@ export const tripsSQL = selectTrips(false)
 const issueFields =
   'SELECT i.*,c.plate,f.confirmed,(f.id IS NOT NULL AND f.confirmed IS NULL) AS needsReview FROM issues i JOIN cars c ON c.id=i.car LEFT JOIN review_flags f ON f.id=i.id '
 const openIssues = issueFields + 'WHERE i.closed IS NULL ORDER BY i.id DESC'
+// Closed or cancelled records never hold the car after the actual release.
+const loanWindow = `SELECT id,car,start,coalesce(released,end) AS end,note,manager,rev
+  FROM offline_loans WHERE end>?1 AND coalesce(released,end)>?1 AND coalesce(released,end)>start`
 export async function myHistory(db, now, user, multi) {
   // Use the displayed lifecycle so expired requests appear here and provisional filings stay live.
   const { results } = await stmt(
@@ -195,7 +205,13 @@ export async function snapshot(db, now, all = false, options = {}) {
   }
   const archive = all || management
   const browsingPast = !archive && user?.hr && firstDay < now.slice(0, 10)
-  const [clock, rules, cars, issues, trips, changes] = await db.batch([
+  const loanFrom =
+    options.loanFrom && options.loanFrom < dayStart
+      ? options.loanFrom
+      : browsingPast
+        ? firstDay + 'T00:00'
+        : dayStart
+  const [clock, rules, cars, issues, trips, changes, loans] = await db.batch([
     stmt(db, 'SELECT coalesce(max(seq),0) AS version FROM events'),
     stmt(db, 'SELECT horizon,lead,rev,maxAdvance FROM policy WHERE id=1'),
     stmt(db, 'SELECT * FROM cars ORDER BY id'),
@@ -227,6 +243,7 @@ export async function snapshot(db, now, all = false, options = {}) {
         ? 'SELECT ' + historyFields + " FROM events WHERE action<>'member' ORDER BY seq DESC LIMIT 30"
         : 'SELECT 1 WHERE 0'
     ),
+    ...(options.offline ? [stmt(db, loanWindow + ' ORDER BY start,id', loanFrom)] : []),
   ])
   const p = rules.results[0],
     first = now.slice(0, 10)
@@ -239,6 +256,19 @@ export async function snapshot(db, now, all = false, options = {}) {
   displayNames(user, issues.results)
   displayNames(user, changes.results)
   const rows = displayNames(user, trips.results).map((t) => view(t, now))
+  // An overdue extension can reach back across midnight, into an already
+  // expired offline loan. Load that history only when checking such requests.
+  if (loans && (options.extension || user?.hr)) {
+    const from = rows.reduce(
+      (earliest, t) =>
+        (t.id === Number(options.extension) || t.requested) && t.end < earliest ? t.end : earliest,
+      loanFrom
+    )
+    if (from < loanFrom) {
+      const prior = await stmt(db, loanWindow + ' AND coalesce(released,end)<=?2', from, loanFrom).all()
+      loans.results.push(...prior.results)
+    }
+  }
   // Unassigned requests have no plate. Never guess which car the employee took.
   if (
     rows.some(
@@ -260,7 +290,12 @@ export async function snapshot(db, now, all = false, options = {}) {
   const candidate = options.assignment && rows.find((t) => t.id === Number(options.assignment))
   const past =
     candidate?.retro && candidate.state === 'pending'
-      ? await pastConflicts(db, candidate, options.overdue ? stamp(instant(now) + 60000) : candidate.end)
+      ? await pastConflicts(
+          db,
+          candidate,
+          options.overdue ? stamp(instant(now) + 60000) : candidate.end,
+          options.offline
+        )
       : null
   return {
     now,
@@ -269,6 +304,7 @@ export async function snapshot(db, now, all = false, options = {}) {
     currentOnly: options.currentOnly,
     policy,
     cars: cars.results,
+    loans: loans?.results,
     issues: issues.results,
     trips: rows,
     recent: changes.results,
@@ -320,6 +356,17 @@ const issueStart = (i) => i.confirmed || i.opened
 function planning(d, user, from, to) {
   const spans = []
   const today = d.now.slice(0, 10) + 'T00:00'
+  for (const { car, start, end } of d.loans || []) {
+    if (end <= d.now && (!user.hr || (end <= today && !(end > from && start < to)))) continue
+    spans.push({
+      kind: 'loan',
+      car,
+      start,
+      end,
+      name: user.hr ? '线下借车' : '已占用',
+      ...(end <= d.now ? { completed: true } : {}),
+    })
+  }
   for (const t of d.trips) {
     const other = t.method !== 'company'
     const returned = !other && user.hr && t.state === 'done' && t.finished > today
@@ -391,13 +438,16 @@ export function board(d, user, day) {
       const rows = trips.filter((t) => t.car === c.id && (live.includes(t.state) || t.state === 'done'))
       const alerts = issues.filter((i) => inEffect(i, now) && i.car === c.id).map((i) => i.kind)
       const driving = rows.find((t) => ['out', 'late', 'returning'].includes(t.state))
+      const loan = d.loans?.some((x) => x.car === c.id && x.start <= now && x.end > now)
       const status = alerts.length
         ? '停用'
         : driving
           ? labels[driving.state]
           : rows.some((t) => t.state === 'blocked')
             ? '等待交接'
-            : '在库'
+            : loan
+              ? '线下借出'
+              : '在库'
       const slots = rows
         .filter((t) => overlap(t, a, b, now))
         .map((t) => {
@@ -437,6 +487,7 @@ export function board(d, user, day) {
     ),
     mine,
     reminders: alerts(d, user),
+    ...(user.hr && d.loans ? { loans: d.loans.filter((x) => x.end > now) } : {}),
     ...(user.hr
       ? { active, issues, recent, windows, leads, retired: d.cars.filter((c) => c.retired) }
       : {}),
@@ -469,7 +520,8 @@ export function month(data, key) {
         )
         .map((t) => t.car)
     ).size
-    days.push({ day, trips: rows.length - pending, pending, paused })
+    const loans = data.loans?.filter((x) => x.start < b && x.end > a).length
+    days.push({ day, trips: rows.length - pending, pending, paused, ...(loans ? { loans } : {}) })
   }
   return { days, offset: (new Date(start + 'Z').getUTCDay() + 6) % 7 }
 }
@@ -480,8 +532,8 @@ const lastHold = (issues, issue, now) =>
   !issues.some((i) => i.car === issue.car && i.id !== issue.id && inEffect(i, now))
 // Historical checks are scoped to one HR decision. No archive scan on the regular board.
 // The command's events.seq guard retries with fresh results if a competing assignment commits.
-async function pastConflicts(db, t, end) {
-  const [trips, issues] = await db.batch([
+async function pastConflicts(db, t, end, offline = false) {
+  const [trips, issues, loans] = await db.batch([
     stmt(
       db,
       `SELECT DISTINCT car,uid=?1 AS samePerson FROM trips t
@@ -498,9 +550,12 @@ async function pastConflicts(db, t, end) {
       end,
       t.start
     ),
+    ...(offline ? [stmt(db, loanWindow + ' AND start<?2', t.start, end)] : []),
   ])
-  return { id: t.id, end, trips: trips.results, issues: issues.results }
+  return { id: t.id, end, trips: trips.results, issues: issues.results, loans: loans?.results }
 }
+const loanConflict = (d, car, start, end, except) =>
+  d.loans?.some((x) => x.car === car && x.id !== except && x.start < end && x.end > start)
 const serviceConflict = (d, car, a, b, backfill = false) =>
   d.issues.some(
     (i) =>
@@ -519,6 +574,8 @@ function reason(d, t, car) {
   if (t.oa !== 'approved' && !t.direct) return '需钉钉审批通过'
   const end = d.past?.id === t.id ? d.past.end : t.end
   const backfill = t.retro && t.state === 'pending'
+  if (loanConflict(d, car, t.start, end) || d.past?.loans?.some((x) => x.car === car))
+    return '与线下借车时段冲突'
   if (serviceConflict(d, car, t.start, end, backfill)) return '与保养计划冲突'
   const archive = backfill && end <= d.now
   if (end <= d.now && !archive) return '预约已到期，请核实收车或取消。'
@@ -554,6 +611,7 @@ function personConflict(t, uid, start, end, filingAt = '') {
   )
 }
 function extensionConflict(d, t, end) {
+  if (loanConflict(d, t.car, t.end, end)) return '与线下借车时段冲突。'
   if (serviceConflict(d, t.car, t.end, end)) return '与保养计划冲突。'
   if (held(d, t.car)) return '车辆已停用，请先核实异常。'
   for (const x of d.trips) {
@@ -617,10 +675,10 @@ const stages = {
   grant: using,
   deny: using,
 }
-export async function monthData(db, key, now) {
+export async function monthData(db, key, now, offline = false) {
   const start = valid(key + '-01T00:00')
   const end = shift(start.slice(0, 10), 31).slice(0, 7) + '-01T00:00'
-  const [trips, issues] = await db.batch([
+  const [trips, issues, loans] = await db.batch([
     stmt(
       db,
       tripsSQL +
@@ -637,8 +695,17 @@ export async function monthData(db, key, now) {
       end,
       start
     ),
+    ...(offline ? [stmt(db, loanWindow + ' AND start<?2', start, end)] : []),
   ])
-  return month({ trips: trips.results.map((t) => view(t, now)), issues: issues.results, now }, key)
+  return month(
+    {
+      trips: trips.results.map((t) => view(t, now)),
+      issues: issues.results,
+      loans: loans?.results,
+      now,
+    },
+    key
+  )
 }
 export async function reminders(db, user, now, multi = false) {
   const [policy, trips] = await db.batch([
@@ -818,6 +885,89 @@ async function mutate(db, d, user, c, env) {
     id = Math.max(0, ...d.cars.map((x) => x.id)) + 1
     write = stmt(db, 'INSERT INTO cars(id,plate) VALUES(?,?)', id, plate)
     detail = plate
+  } else if (['loan', 'reloan', 'release'].includes(action)) {
+    check(user.hr && automatic(env), '仅公司车队管理人员可登记线下借车。', 403)
+    const car = d.cars.find((x) => x.id === number(c.car) && !x.retired)
+    check(car, '车辆状态已变更，请刷新。', 409)
+    const old = action === 'loan' ? null : d.loans.find((x) => x.id === number(c.id))
+    if (action !== 'loan') {
+      check(
+        old && old.car === car.id && old.end > now && old.rev === number(c.rev),
+        '这笔线下借车已结束或已被修改，请刷新。',
+        409
+      )
+      id = old.id
+    }
+    if (action === 'release') {
+      write = stmt(db, 'UPDATE offline_loans SET released=?,rev=rev+1 WHERE id=?', now, id)
+      detail =
+        car.plate +
+        ' · ' +
+        (old.start > now ? '取消计划' : '提前释放') +
+        ' · 原时段 ' +
+        old.start +
+        ' → ' +
+        old.end +
+        ' · ' +
+        old.note
+    } else {
+      const start = c.start === 'now' ? now : valid(c.start)
+      const end = valid(c.end)
+      const note = c.note ? text(c.note, 200) : ''
+      check(!start.startsWith('0000-') && end > start && end > now, '预计归还须晚于借出时间和当前时间。')
+      check(!loanConflict(d, car.id, start, end, old?.id), '与已有线下借车时段冲突。', 409)
+      check(
+        !d.issues.some(
+          (i) =>
+            i.car === car.id &&
+            !i.closed &&
+            !i.needsReview &&
+            issueStart(i) < end &&
+            serviceEnd(i, now) > start
+        ),
+        '车辆已停用或与保养计划冲突。',
+        409
+      )
+      check(
+        !d.trips.some(
+          (t) =>
+            t.car === car.id &&
+            occupied.includes(t.state) &&
+            (unresolved(t, now) || (slotStart(t) < end && t.end > start))
+        ),
+        '该时段已有派车或车辆尚未交接，请先协调。',
+        409
+      )
+      if (start < now) {
+        const past = await pastConflicts(db, { uid: '', start }, now)
+        check(
+          ![...past.trips, ...past.issues].some((x) => x.car === car.id),
+          '补登记时段与已有用车或停用记录冲突。',
+          409
+        )
+      }
+      write = old
+        ? stmt(
+            db,
+            'UPDATE offline_loans SET start=?,end=?,note=?,manager=?,rev=rev+1 WHERE id=?',
+            start,
+            end,
+            note,
+            name,
+            id
+          )
+        : stmt(
+            db,
+            'INSERT INTO offline_loans(id,car,start,end,note,manager) VALUES(?,?,?,?,?,?)',
+            id,
+            car.id,
+            start,
+            end,
+            note,
+            name
+          )
+      detail = car.plate + ' · ' + start + ' → ' + end + (note ? ' · ' + note : '')
+    }
   } else if (action === 'retire' || action === 'restore' || action === 'maintenance') {
     const car = d.cars.find((x) => x.id === number(c.car))
     check(car && !!car.retired === (action === 'restore'), '车辆状态已变更，请刷新。', 409)
@@ -828,6 +978,7 @@ async function mutate(db, d, user, c, env) {
       const start = c.start === 'now' ? now : valid(c.start),
         end = valid(c.end)
       check(start >= now && end > start, '请核对保养开始和预计结束时间。')
+      check(!loanConflict(d, car.id, start, end), '与线下借车时段冲突。', 409)
       check(
         !open.some((i) => i.opened < end && serviceEnd(i, now) > start),
         '有未处理异常或保养时间重叠。',
@@ -850,6 +1001,7 @@ async function mutate(db, d, user, c, env) {
       )
       detail = car.plate + ' · ' + start + ' → ' + end + ' · ' + note
     } else {
+      check(!d.loans?.some((x) => x.car === car.id && x.end > now), '请先处理线下借车。', 409)
       check(!open.length && !assigned.length, '请先处理派车、收车和未关闭的车辆记录。', 409)
       id = car.id
       write = stmt(db, 'UPDATE cars SET retired=? WHERE id=?', action === 'restore' ? null : now, id)
@@ -1241,6 +1393,8 @@ export async function command(db, user, c, now, approval = null, env = {}) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const d = await snapshot(db, now, false, {
       commandOnly: true,
+      offline: automatic(env),
+      loanFrom: ['loan', 'reloan'].includes(c.action) && c.start !== 'now' ? valid(c.start) : null,
       applicant: c.action === 'apply' ? user.id : null,
       extension: ['extend', 'adjust', 'grant'].includes(c.action) ? c.id : null,
       target: c.id,

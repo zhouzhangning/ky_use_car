@@ -12,7 +12,14 @@ export interface Config {
   user: Actor | null
   accounts: Record<string, string>
   csrf: string
-  ding: { corpId: string; clientId: string; test: boolean; scan: boolean; automatic?: boolean } | null
+  ding: {
+    corpId: string
+    clientId: string
+    test: boolean
+    scan: boolean
+    automatic?: boolean
+    workbench?: boolean
+  } | null
 }
 export interface Trip {
   filingReview?: boolean
@@ -108,6 +115,15 @@ export interface Alert {
   person: string | null
 }
 export interface Board {
+  loans?: {
+    id: number
+    rev: number
+    car: number
+    start: string
+    end: string
+    note: string
+    manager: string
+  }[]
   retired?: { id: number; plate: string; retired: string }[]
   plan?: {
     kind: string
@@ -145,7 +161,7 @@ export interface Choice {
   reason: string
 }
 export interface Month {
-  days: { day: string; trips: number; pending: number; paused: number }[]
+  days: { day: string; trips: number; pending: number; paused: number; loans?: number }[]
   offset: number
 }
 export interface Report {
@@ -173,6 +189,9 @@ export interface Report {
 export type Tab = 'desk' | 'apply' | 'cars' | 'mine' | 'log'
 export type CommandData = Record<string, string | number>
 export type DialogType =
+  | 'loan'
+  | 'reloan'
+  | 'release'
   | 'vehicle'
   | 'remind'
   | 'feedback'

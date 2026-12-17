@@ -15,8 +15,8 @@ const review = process.argv.includes('--review')
 const mobile = review || process.argv.includes('--mobile')
 let width = 390
 const out = resolve(
-  import.meta.dirname,
-  mobile ? '../../.qa/cloud93/mobile' : '../../.qa/cloud93/screens'
+  process.env.FLEET_QA_DIR || resolve(import.meta.dirname, '../../.qa/cloud93'),
+  mobile ? 'mobile' : 'screens'
 )
 mkdirSync(out, { recursive: true })
 const now = '2026-12-14T09:00'

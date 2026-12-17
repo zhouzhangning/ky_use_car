@@ -74,6 +74,12 @@ const patches = {
 let approver = 'chief'
 const receipts = new Map()
 const mock = {
+  codes: new Map(),
+  issue(id, extra = {}) {
+    const code = random(16)
+    this.codes.set(code, { userid: id, unionid: 'union-' + id, sys: true, ...extra })
+    return code
+  },
   sent: [],
   failure: '',
   async beforePoll() {},
@@ -101,6 +107,16 @@ global.fetch = async (url, init) => {
     }
     case '/v1.0/oauth2/accessToken':
       return Response.json({ accessToken: 'stub', expireIn: 7200 })
+    case '/topapi/v2/user/getuserinfo': {
+      assert.equal(path.origin, 'https://oapi.dingtalk.com')
+      assert.equal(path.searchParams.get('access_token'), 'stub')
+      assert.equal(init.method, 'POST')
+      assert.equal(init.redirect, 'manual')
+      assert.deepEqual(Object.keys(req), ['code'])
+      const identity = mock.codes.get(req.code)
+      mock.codes.delete(req.code)
+      return identity ? reply(identity) : Response.json({ errcode: 40078 })
+    }
     case '/topapi/user/getbyunionid': {
       assert.equal(path.searchParams.get('access_token'), 'stub')
       const id = req.unionid.slice(6)
@@ -159,8 +175,9 @@ global.fetch = async (url, init) => {
 const login = async (i, expected = '/') => {
   const jar = new Map()
   let csrf = ''
-  async function request(path, payload, status = 200) {
+  async function request(path, payload, status = 200, extra = {}) {
     const headers = {
+      ...extra,
       Cookie: [...jar].map(([k, v]) => k + '=' + v).join('; '),
       Origin: site,
       'Content-Type': 'application/json',
@@ -174,6 +191,7 @@ const login = async (i, expected = '/') => {
       }),
       env
     )
+    assert.equal(res.headers.get('cache-control'), 'private, no-store')
     for (const h of res.headers.getSetCookie()) {
       const [k, v] = h.split(';')[0].split('=')
       if (v) jar.set(k, v)
@@ -227,7 +245,7 @@ async function run() {
   assert.equal((await ready()).ready, false)
   if (process.argv.includes('--roles')) {
     // Exercise the upgrade of a pre-existing team without using any live directory data.
-    await script(config.sql.replace(/^  delegated INTEGER.*$/m, ''))
+    await script(config.sql.split('CREATE TABLE IF NOT EXISTS workbench_web105')[0].replace(/^  delegated INTEGER.*$/m, ''))
     await db
       .prepare(
         "INSERT INTO directory(uid,login_hash,display_name,ding,department,reviewer,hr) VALUES('old','old','历史账号','old',21,'chief',1)"
@@ -240,6 +258,10 @@ async function run() {
       .run()
     assert.equal((await ready()).ready, false)
     await script(source('../pilot/admin102.sql'))
+    assert.equal((await ready()).ready, false)
+    await script(source('../pilot/enrollment.sql'))
+    await script(source('../pilot/enrollment.sql'))
+    assert.equal((await lookup('old')).login_hash, 'old')
     assert.equal((await row(db, "SELECT delegated FROM member_sync WHERE uid='old'")).delegated, 0)
     assert.equal((await lookup('old')).hr, 1)
     assert.equal((await ready()).ready, true)
@@ -248,6 +270,14 @@ async function run() {
   }
   await script(config.sql)
   assert.equal((await ready()).bootstrap, true)
+  if (process.argv.includes('--loans')) {
+    const suite = await import('./loans106.mjs')
+    return suite.run({ env, db, worker, login, site, mock, receipts, patches })
+  }
+  if (process.argv.includes('--workbench')) {
+    const suite = await import('./workbench105.mjs')
+    return suite.run({ env, db, worker, login, site, patches, lookup, mock, receipts })
+  }
   if (process.argv.includes('--refresh')) {
     const suite = await import('./refresh103.mjs')
     return suite.run({ db, login, apply, ready })

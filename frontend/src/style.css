@@ -496,6 +496,20 @@ h2 .badge {
 .state .dot {
   box-shadow: 0 0 0 3px var(--wash);
 }
+.board-sync {
+  position: fixed;
+  z-index: 5;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--live);
+  color: white;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .warn {
   display: flex;
   flex-wrap: wrap;
@@ -524,6 +538,17 @@ h2 .badge {
   font-size: 13px;
 }
 /* Fleet strip, dispatch and handover */
+.loan-entry {
+  margin-top: 10px;
+  width: 100%;
+}
+.offline-loans {
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.offline-loans .row {
+  flex-wrap: wrap;
+}
 .fleet-line {
   display: grid;
   grid-template-columns: repeat(var(--cars), minmax(0, 1fr));

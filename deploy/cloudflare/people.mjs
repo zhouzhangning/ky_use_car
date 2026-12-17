@@ -229,32 +229,80 @@ async function change(env, m, op, operator, p) {
   }
   return { id: m.uid, rev, issue, changed }
 }
-export async function enroll(env, login, union) {
+// Only a code exchanged with this application's token can supply the workbench identity.
+export async function workbenchMember(env, code) {
+  let identity
+  try {
+    identity = await contact(env, 'v2/user/getuserinfo', { code })
+  } catch {
+    return 'token'
+  }
+  for (const field of ['corpId', 'corp_id', 'corpid'])
+    if (identity[field] != null && identity[field] !== env.CORP_ID) return 'org'
+  if (!dingId(identity.userid) || !identifier(identity.unionid)) return 'info'
+  return enroll(env, null, identity.unionid, identity.userid)
+}
+export async function enroll(env, login, union, verifiedDing = null) {
   if (!identifier(union)) return 'directory'
   const key = await unionKey(env, union)
+  // A workbench code contains no web OpenID. Reserve a distinct, non-OAuth
+  // fingerprint until that same employee signs in with OAuth for the first time.
+  const reservation = 'workbench:' + (await hash(env.CLIENT_ID + '\n' + key))
+  const fingerprint = login ?? reservation
   let ding, p
   try {
-    const link = await contact(env, 'user/getbyunionid', { unionid: union })
+    const [link, profile] = await Promise.all([
+      contact(env, 'user/getbyunionid', { unionid: union }),
+      verifiedDing ? details(env, verifiedDing, key) : null,
+    ])
     if (![0, '0'].includes(link.contact_type) || !dingId(link.userid)) return 'scope'
     ding = link.userid
-    p = await details(env, ding, key)
+    if (verifiedDing && ding !== verifiedDing) return 'conflict'
+    p = profile ?? (await details(env, ding, key))
   } catch {
     return 'directory'
   }
-  const existing = () =>
-    row(env.DB, fields + 'WHERE d.login_hash=? OR d.ding=? OR s.union_hash=?', login, ding, key)
+  const existing = async () => {
+    const { results } = await stmt(
+      env.DB,
+      fields +
+        `WHERE d.login_hash=? OR d.ding=? OR s.union_hash=?
+        OR d.uid=(SELECT uid FROM workbench_web105 WHERE login_hash=?) LIMIT 2`,
+      fingerprint,
+      ding,
+      key,
+      fingerprint
+    ).all()
+    return results.length > 1 ? { conflict: true } : results[0]
+  }
   let m = await existing()
   if (!m) {
     if (p.issue) return p.issue
     try {
-      return await register(env, login, ding, key, p)
+      return await register(env, fingerprint, ding, key, p)
     } catch (e) {
       m = await existing()
       if (!m) throw e
     }
   }
-  if (m.login_hash !== login || m.ding !== ding || m.union_hash !== key) return 'conflict'
+  if (m.conflict || m.ding !== ding || m.union_hash !== key) return 'conflict'
+  if (login && m.login_hash !== login && m.login_hash !== reservation) return 'conflict'
   if (!m.active) return 'disabled'
+  if (login && m.login_hash === reservation && !p.issue) {
+    const [, bound] = await env.DB.batch([
+      stmt(
+        env.DB,
+        `INSERT OR IGNORE INTO workbench_web105(uid,login_hash)
+        SELECT uid,? FROM directory WHERE uid=? AND login_hash=? AND rev=? AND active=1`,
+        login,
+        m.uid,
+        reservation,
+        m.rev
+      ),
+      stmt(env.DB, 'SELECT uid FROM workbench_web105 WHERE uid=? AND login_hash=?', m.uid, login),
+    ])
+    if (!bound.results.length) return 'conflict'
+  }
   const updated = await change(env, m, 'sync', null, p)
   return updated.issue || updated
 }

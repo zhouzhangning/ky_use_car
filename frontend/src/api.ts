@@ -1,9 +1,12 @@
 import { ref } from 'vue'
 import { phoneTransport } from './phoneSession'
-import type { CommandData, Config } from './types'
+import type { Board, CommandData, Config } from './types'
 const phone = import.meta.env.MODE === 'phone' || import.meta.env.MODE === 'cloud'
 const request = phone ? phoneTransport() : window.fetch.bind(window)
 export const reconnect = ref(false)
+export const expiredRead = ref(false)
+export const inDingTalk = import.meta.env.MODE === 'cloud' && /DingTalk/i.test(navigator.userAgent)
+export class LoginDenied extends Error {}
 export const reconnectMessage = ref('')
 const key = 'fleet5-user'
 const routes: Record<string, string> = {
@@ -22,8 +25,8 @@ export function switchUser(id: string) {
   sessionStorage.setItem(key, id)
   location.reload()
 }
-export async function config() {
-  const cfg = await api<Config>('config')
+export async function config(login?: CommandData) {
+  const cfg = await api<Config & { initialBoard?: Board }>(login ? 'dingtalk/login' : 'config', login)
   csrf = cfg.csrf
   demo = cfg.mode === 'demo'
   if (demo && !sessionReady) {
@@ -38,6 +41,10 @@ export async function config() {
 }
 async function response(path: string, data?: CommandData) {
   const headers: Record<string, string> = demo ? { 'X-Demo-User': identity } : {}
+  if (import.meta.env.MODE === 'cloud' && (path === 'config' || path === 'dingtalk/login')) {
+    headers['X-Fleet-Initial'] = 'current'
+    if (inDingTalk) headers['X-Fleet-Entry'] = 'dingtalk'
+  }
   if (data) {
     headers['Content-Type'] = 'application/json'
     headers['X-CSRF-TOKEN'] = csrf
@@ -64,8 +71,14 @@ async function response(path: string, data?: CommandData) {
   }
   if (!res.ok) {
     const error = await res.json().catch(() => ({}))
-    if (res.status === 401 && !path.endsWith('login')) {
+    if (path === 'dingtalk/login' && res.status === 403)
+      throw new LoginDenied(error.error || '当前账号不能进入用车系统。')
+    if (
+      (res.status === 401 && !path.endsWith('login')) ||
+      (res.status === 403 && path.startsWith('board?') && import.meta.env.MODE === 'cloud')
+    ) {
       reconnectMessage.value = path === 'commands' && data?.action === 'apply' ? error.error || '' : ''
+      expiredRead.value = !data && res.status === 401 && path !== 'config'
       if (phone) reconnect.value = true
       else location.reload()
     }

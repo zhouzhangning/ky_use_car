@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { b, cfg, draft, start, refresh, navigate, show, state, popup, fail } from './store'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { b, cfg, draft, start, refresh, navigate, load, show, state, popup, fail } from './store'
 import { keepDraft } from './phoneDraft'
 import { useCloudRefresh } from './cloudRefresh'
-import { api, identity, switchUser, reconnect, reconnectMessage } from './api'
-import { time, message, ongoing } from './format'
+import {
+  api,
+  identity,
+  switchUser,
+  reconnect,
+  reconnectMessage,
+  expiredRead,
+  inDingTalk,
+  LoginDenied,
+} from './api'
+import { time, full, message, ongoing } from './format'
 import type { Tab } from './types'
 import Reminders from './Reminders.vue'
 import Employee from './Employee.vue'
@@ -23,6 +32,10 @@ function retry() {
   location.reload()
 }
 const scanning = ref(false)
+const verifying = ref(false)
+const suspended = ref(false)
+const denied = ref(false)
+const signedOut = ref(inDingTalk && location.hash === '#signed-out')
 const problems: Record<string, string> = {
   state: '授权已过期或窗口不匹配，请重新扫码。',
   cancelled: '授权已取消，可以重新扫码。',
@@ -57,6 +70,65 @@ if (location.hash.startsWith('#login-')) {
   error.value = problems[location.hash.slice(7)] || problems.error
   history.replaceState(null, '', '/')
 }
+async function enter(mode: 'auto' | 'resume' | 'manual' = 'auto') {
+  if (verifying.value || scanning.value || state.busy) return
+  verifying.value = true
+  denied.value = false
+  reconnect.value = expiredRead.value = false
+  reconnectMessage.value = ''
+  state.ready = false
+  popup.value = undefined
+  state.month = state.calendar = false
+  if (mode !== 'manual') {
+    error.value = ''
+    if (signedOut.value) {
+      signedOut.value = false
+      history.replaceState(null, '', location.pathname + location.search)
+    }
+  }
+  try {
+    await start(mode)
+  } catch (e) {
+    denied.value = e instanceof LoginDenied
+    error.value = message(e)
+  } finally {
+    verifying.value = false
+  }
+}
+function suspend() {
+  if (!cfg.value?.ding?.workbench || !cfg.value.user || verifying.value || scanning.value) return
+  suspended.value = true
+  state.ready = false
+}
+function resumeEntry() {
+  if (document.hidden) return suspend()
+  if (!suspended.value || state.busy || verifying.value) return
+  suspended.value = false
+  void enter('resume')
+}
+if (inDingTalk) {
+  // A read may reconnect once. Never replay a command after a timeout or expired session.
+  let retryAfter = 0
+  watch(expiredRead, (expired) => {
+    if (
+      expired &&
+      cfg.value?.ding?.workbench &&
+      !state.busy &&
+      !document.hidden &&
+      !verifying.value &&
+      Date.now() >= retryAfter
+    ) {
+      retryAfter = Date.now() + 15000
+      void enter('resume')
+    }
+  })
+  watch(
+    () => state.busy,
+    (busy) => {
+      if (!busy && suspended.value) resumeEntry()
+    }
+  )
+}
 async function scan() {
   if (scanning.value || state.busy) return
   error.value = ''
@@ -65,11 +137,12 @@ async function scan() {
     if (phone) {
       // The previous login page may be restored from the webview's back stack.
       // Refresh CSRF and check for a still-authenticated session before OAuth.
-      if (reconnect.value && state.tab === 'apply') keepDraft(draft.value, b.user.id)
+      if ((reconnect.value || cfg.value?.ding?.workbench) && state.tab === 'apply' && b.user)
+        keepDraft(draft.value, b.user.id)
       popup.value = undefined
       state.ready = false
       state.focus = ''
-      await start()
+      await start('manual')
       reconnect.value = false
       reconnectMessage.value = ''
       if (cfg.value?.user) {
@@ -93,13 +166,10 @@ let timer = 0
 if (cloud) useCloudRefresh()
 async function resumePage(event: PageTransitionEvent) {
   if (!phone || !event.persisted) return
+  if (suspended.value) return resumeEntry()
   if (cfg.value?.user) return refresh()
   scanning.value = false
-  try {
-    await start()
-  } catch (e) {
-    error.value = message(e)
-  }
+  await enter(signedOut.value || error.value ? 'manual' : 'auto')
 }
 onMounted(async () => {
   try {
@@ -109,7 +179,11 @@ onMounted(async () => {
       window.addEventListener('online', refresh)
     }
     window.addEventListener('pageshow', resumePage)
-    await start()
+    if (inDingTalk) {
+      document.addEventListener('visibilitychange', resumeEntry, true)
+      window.addEventListener('pagehide', suspend)
+    }
+    await enter(signedOut.value || error.value ? 'manual' : 'auto')
   } catch (e) {
     error.value = message(e)
   }
@@ -119,6 +193,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refresh)
   window.removeEventListener('online', refresh)
   window.removeEventListener('pageshow', resumePage)
+  document.removeEventListener('visibilitychange', resumeEntry, true)
+  window.removeEventListener('pagehide', suspend)
 })
 const navigation = computed<[Tab, string][]>(() =>
   b.user.hr && (!phone || cloud)
@@ -134,6 +210,17 @@ const navigation = computed<[Tab, string][]>(() =>
         ...(cloud && cfg.value?.user?.hr ? [['desk', 'HR 管理'] as [Tab, string]] : []),
       ]
 )
+const target = computed(() => state.pendingTab ?? state.tab)
+const tabNames: Record<Tab, string> = {
+  desk: '今日调度',
+  cars: '车队管理',
+  log: '统计与导出',
+  apply: '用车申请',
+  mine: '我的用车',
+}
+function retryBoard() {
+  return (state.failedTab ? navigate(state.failedTab) : load()).catch(fail)
+}
 function openTab(key: Tab) {
   const personal = cloud && b.user.hr && key === 'apply' && b.mine.some(ongoing)
   return navigate(personal ? 'mine' : key).catch(fail)
@@ -148,17 +235,25 @@ async function login() {
 }
 async function logout() {
   await api('logout', {})
+  if (inDingTalk && cfg.value?.ding?.automatic)
+    history.replaceState(null, '', location.pathname + location.search + '#signed-out')
   if (phone) keepDraft()
   else if (cfg.value?.ding) sessionStorage.setItem('fleet-explicit-logout', '1')
   location.reload()
 }
 </script>
 <template>
-  <section v-if="phone && reconnect" class="panel login">
+  <div v-if="inDingTalk && (verifying || suspended)" class="empty" role="status">正在确认钉钉身份…</div>
+  <section v-else-if="phone && reconnect" class="panel login">
     <h2>需要重新连接</h2>
     <p>{{ reconnectMessage || '请重新连接以确认登录状态。' }}系统不会自动提交申请或还车。</p>
     <p v-if="error" class="warn" role="alert">{{ error }}</p>
-    <button class="primary" type="button" :disabled="scanning || state.busy" @click="scan">
+    <button
+      class="primary"
+      type="button"
+      :disabled="scanning || state.busy"
+      @click="cfg?.ding?.workbench ? enter('resume') : scan()"
+    >
       {{ scanning ? '正在连接…' : '重新连接' }}
     </button>
   </section>
@@ -169,14 +264,29 @@ async function logout() {
     </div>
     <p v-if="error" class="warn" role="alert">{{ error }}</p>
     <template v-if="cfg.ding.scan">
-      <h2>{{ cfg.ding.test ? 'ZZ测试 · 钉钉登录' : '员工登录' }}</h2>
+      <h2>{{ signedOut ? '已安全退出' : cfg.ding.test ? 'ZZ测试 · 钉钉登录' : '员工登录' }}</h2>
       <p v-if="phone">
         {{
           cfg.ding.automatic ? '请使用公司钉钉账号，首次登录将自动登记。' : '请使用已绑定的钉钉账号。'
         }}
       </p>
       <p v-else>用手机钉钉扫描电脑上的授权码。首次登录需在电脑上确认钉钉身份。</p>
-      <button type="button" class="primary" :disabled="scanning" @click="scan">
+      <button
+        v-if="cfg.ding.workbench"
+        type="button"
+        class="primary"
+        :disabled="scanning"
+        @click="enter()"
+      >
+        {{ signedOut ? '使用当前钉钉账号登录' : '重新确认钉钉身份' }}
+      </button>
+      <button
+        v-if="!denied"
+        type="button"
+        :class="cfg.ding.workbench ? 'plain' : 'primary'"
+        :disabled="scanning"
+        @click="scan"
+      >
         {{ scanning ? '正在打开钉钉…' : phone ? '钉钉授权登录' : '钉钉扫码登录' }}
       </button>
       <small v-if="cfg.ding.test || !cloud">
@@ -206,8 +316,8 @@ async function logout() {
     <p v-if="error" class="warn">{{ error }}</p>
     <button class="primary">登录</button>
   </form>
-  <div v-else-if="!state.ready" class="empty">
-    {{ error || '正在打开用车工作台…' }}
+  <div v-else-if="!state.ready" class="empty" role="status">
+    {{ error || (cfg?.user ? '正在加载用车数据…' : '正在打开用车工作台…') }}
     <a v-if="error" href="/">重新打开</a>
   </div>
   <template v-else-if="cfg">
@@ -223,9 +333,10 @@ async function logout() {
             :key="key"
             :class="{
               on:
-                state.tab === key ||
-                ((!phone || cloud) && b.user.hr && key === 'apply' && state.tab === 'mine'),
+                target === key ||
+                ((!phone || cloud) && b.user.hr && key === 'apply' && target === 'mine'),
             }"
+            :disabled="cloud && state.busy"
             @click="openTab(key)"
           >
             {{ name }}
@@ -265,8 +376,20 @@ async function logout() {
         </div>
       </div>
     </header>
-    <main :class="{ personal: ['apply', 'mine'].includes(state.tab) }">
-      <p v-if="state.warning" class="warn">{{ state.warning }}</p>
+    <main v-if="state.pendingTab" class="empty" role="status">
+      正在加载{{ tabNames[state.pendingTab] }}…
+    </main>
+    <main v-else :class="{ personal: ['apply', 'mine'].includes(state.tab) }">
+      <p v-if="state.warning" class="warn" role="alert">
+        {{ state.warning }}
+        <template v-if="cloud">
+          上次更新 {{ full(b.now) }}
+          <button type="button" :disabled="state.busy || state.loading" @click="retryBoard">重试</button>
+        </template>
+      </p>
+      <p v-else-if="cloud && state.loading && !state.busy" class="board-sync" role="status">
+        正在更新 · 上次更新 {{ full(b.now) }}
+      </p>
       <SimulationInbox v-if="cfg.mode === 'demo' && cfg.ding" />
       <Reminders />
       <Employee v-if="state.tab === 'apply' || state.tab === 'mine'" />
@@ -274,6 +397,6 @@ async function logout() {
       <Fleet v-else-if="state.tab === 'cars'" />
       <Report v-else />
     </main>
-    <Actions v-if="popup" :key="popup.type" :dialog="popup" />
+    <Actions v-if="popup && !state.pendingTab" :key="popup.type" :dialog="popup" />
   </template>
 </template>

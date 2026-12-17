@@ -87,6 +87,7 @@ export async function run({ env, worker, db, login, site, patches, mock }) {
       try {
         await first.goto(site)
         await start(first, '模拟同事甲')
+        assert.equal(pathLog.some(([path]) => path === '/api/v1/board'), false, 'extra startup round trip')
         const note = '甲的未提交备注-模拟项目'
         const method = (name) => first.getByRole('button', { name, exact: true })
         const duration = (minutes) => first.locator('[data-act="duration"][data-id="' + minutes + '"]')

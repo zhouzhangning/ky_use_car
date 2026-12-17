@@ -11,6 +11,9 @@ const list = computed(() =>
       .filter((t) => t.state === 'booked' || t.state === 'blocked')
       .sort((a, b) => a.start.localeCompare(b.start) || a.id - b.id)[0]
     let note = next ? '下一单 ' + short(next.start) + ' · ' + next.person : '暂无后续安排'
+    const loan = b.loans?.find((x) => x.car === c.id)
+    if (loan && (!next || loan.start < next.start))
+      note = loan.start <= b.now ? '预计 ' + short(loan.end) + ' 归还' : short(loan.start) + ' 线下借车'
     if (next?.state === 'blocked') note = next.person + ' · ' + next.label
     if (ride)
       note =
@@ -85,6 +88,13 @@ const list = computed(() =>
           </span>
         </div>
         <p :title="car.note">{{ car.note }}</p>
+        <button
+          v-if="b.user.hr && b.loans && state.tab === 'cars'"
+          class="soft loan-entry"
+          @click="show('loan', undefined, car.id)"
+        >
+          线下借车
+        </button>
         <div v-if="b.approvalRequired && state.tab === 'cars'" class="actions">
           <button class="text" @click="show('vehicle', undefined, car.id)">记录</button>
           <button class="text" @click="show('maintenance', undefined, car.id)">保养</button>

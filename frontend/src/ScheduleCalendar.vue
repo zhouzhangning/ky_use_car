@@ -57,7 +57,7 @@ const days = computed(() =>
       const n = past.value[i]
       return {
         d,
-        label: n ? (n.trips ? n.trips + ' 单' : n.paused ? '停用' : '—') : '',
+        label: n ? (n.trips ? n.trips + ' 单' : n.loans ? '线下借车' : n.paused ? '停用' : '—') : '',
         level: 'elapsed',
       }
     }

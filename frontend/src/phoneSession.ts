@@ -20,7 +20,7 @@ export function phoneTransport() {
   return async (url: string, options: RequestInit) => {
     const headers = new Headers(options.headers)
     const current = page
-    const opening = url === '/api/v1/config'
+    const opening = url === '/api/v1/config' || url === '/api/v1/dingtalk/login'
     if (opening) {
       const entry = performance.getEntriesByType?.('navigation')[0] as
         PerformanceNavigationTiming | undefined

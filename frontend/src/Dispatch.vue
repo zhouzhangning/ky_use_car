@@ -103,7 +103,7 @@ function setFilter(key: string) {
               <input
                 type="date"
                 aria-label="排期日期"
-                :value="b.day"
+                :value="state.focus || b.day"
                 @change="focus(($event.target as HTMLInputElement).value)"
               />
               <button class="icon" aria-label="后一天" @click="focus(dayShift(b.day, 1))">
@@ -112,7 +112,10 @@ function setFilter(key: string) {
             </div>
           </div>
         </div>
-        <Timeline><button class="text" @click="focus('')">回到今天</button></Timeline>
+        <p v-if="state.loading && (state.focus || b.policy.first) !== b.day" class="empty" role="status">
+          正在加载排期…
+        </p>
+        <Timeline v-else><button class="text" @click="focus('')">回到今天</button></Timeline>
       </section>
       <section class="panel transit">
         <div class="section">

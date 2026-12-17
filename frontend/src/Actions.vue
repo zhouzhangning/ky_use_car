@@ -18,6 +18,13 @@ const elapsed = retro && trip.end <= b.now
 const delayed = elapsed && retro === 'using'
 const assigning = type === 'assign' || type === 'swap'
 const form = reactive<CommandData>({})
+const loan = type === 'reloan' || type === 'release' ? b.loans?.find((x) => x.id === id) : undefined
+const releaseLabel = loan && loan.start > b.now ? '取消计划' : '提前释放'
+if (type === 'loan' && id) Object.assign(form, { car: id, start: b.now })
+if (loan) {
+  Object.assign(form, { car: loan.car, id: loan.id, rev: loan.rev })
+  if (type === 'reloan') Object.assign(form, { start: loan.start, end: loan.end, note: loan.note })
+}
 const selectedCar = computed(() => choices.value.find((c) => c.id === form.car))
 const release =
   type === 'resolve' &&
@@ -43,6 +50,9 @@ function addMinutes(minutes: number) {
 }
 if (extending) addMinutes(30)
 const title: Record<DialogType, string> = {
+  loan: '登记线下借车',
+  reloan: '修改线下借车',
+  release: releaseLabel,
   vehicle: '车辆状态记录',
   policy: '用车规则',
   retire: '删除车辆',
@@ -81,6 +91,9 @@ const title: Record<DialogType, string> = {
   alerts: '还车提醒',
 }
 const actions: Partial<Record<DialogType, string>> = {
+  loan: '确认占用',
+  reloan: '保存修改',
+  release: '确认' + releaseLabel,
   policy: '保存规则',
   retire: '确认删除',
   restore: '恢复车辆',
@@ -288,6 +301,41 @@ async function saveCalendar() {
       <button type="button" v-if="more" class="text" @click="vehicleHistory" :disabled="fetching">
         查看更早记录
       </button>
+    </template>
+    <template v-else-if="type === 'loan' || type === 'reloan'">
+      <b>{{ b.cars.find((c) => c.id === form.car)?.plate }}</b>
+      <label>
+        借出时间
+        <input type="datetime-local" name="start" v-model="form.start" required />
+      </label>
+      <small>已经借出的车，可以填实际借出时间。</small>
+      <label>
+        预计归还时间
+        <input type="datetime-local" name="end" v-model="form.end" :min="b.now" required />
+      </label>
+      <label>
+        借车人或备注（选填，仅管理人员可见）
+        <textarea
+          name="note"
+          v-model.trim="form.note"
+          rows="2"
+          maxlength="200"
+          placeholder="例如 张师傅，外出取件"
+        />
+      </label>
+      <div class="rule-note">只占用车辆，不发起审批。到点自动释放，未还车请提前修改归还时间。</div>
+    </template>
+    <template v-else-if="type === 'release' && loan">
+      <b>{{ b.cars.find((c) => c.id === form.car)?.plate }}</b>
+      <p>{{ full(loan.start) }} 至 {{ full(loan.end) }}</p>
+      <p>{{ loan.note }}</p>
+      <p>
+        {{
+          loan.start > b.now
+            ? '确认取消这段线下借车安排？'
+            : '请确认车辆和钥匙均已收回。确认后立即结束本次占用。'
+        }}
+      </p>
     </template>
     <template v-else-if="['retire', 'restore', 'maintenance'].includes(type)">
       <b>{{ vehicle?.plate }}</b>

@@ -16,7 +16,7 @@ const stops = (car: number) =>
   (b.plan || [])
     .filter(
       (t) =>
-        t.kind === 'service' &&
+        (t.kind === 'service' || t.kind === 'loan') &&
         t.car === car &&
         t.start.slice(0, 10) <= b.day &&
         t.end > b.day + 'T00:00'
@@ -87,8 +87,12 @@ const dateTime = (s: string) => (s.startsWith(b.day) ? time(s) : '24:00')
           <div
             v-for="s in stops(c.id)"
             class="block busy"
-            style="background: #f5e4cd; color: #83521d"
-            :style="area(s.start, s.end)"
+            :style="[
+              area(s.start, s.end),
+              s.kind === 'loan'
+                ? { background: '#dce9fb', color: '#1d4e87' }
+                : { background: '#f5e4cd', color: '#83521d' },
+            ]"
             :title="s.name + ' ' + dateTime(s.start) + '–' + dateTime(s.end)"
           >
             {{ s.name }}

@@ -23,6 +23,31 @@ import { body, nowChina, check, number, Fault, stmt, row } from './common.mjs'
 import { command, history, myHistory, choices, board, reminders, monthData, snapshot } from './fleet.mjs'
 import { statistics } from './statistics.mjs'
 import { calendar, reportData } from './reports.mjs'
+async function readBoard(env, ctx, user, now, day, currentOnly, management) {
+  const data = await snapshot(env.DB, now, false, {
+    user,
+    day,
+    offline: automatic(env),
+    multi: team(env),
+    currentOnly,
+    management,
+  })
+  if (
+    ctx?.waitUntil &&
+    data.trips.some(
+      (t) =>
+        t.oa === 'review' &&
+        (t.method !== 'company' || t.retro || t.end > now) &&
+        (user.hr || t.uid === user.id)
+    )
+  )
+    ctx.waitUntil(syncApprovals(env, false, user.hr ? null : user.id).catch(() => {}))
+  return {
+    ...board(data, user, day),
+    directApproval: directApproval(env),
+    workNotices: enabled(env),
+  }
+}
 async function business(req, url, user, env, ctx) {
   const db = env.DB
   const route = url.pathname.slice('/api/v1/'.length),
@@ -81,6 +106,7 @@ async function business(req, url, user, env, ctx) {
       db,
       `SELECT e.seq,e.happened,e.actor,e.action,e.detail
       FROM events e WHERE ((e.action IN ('add','retire','restore') AND e.result=?1)
+        ${automatic(env) ? "OR (e.action IN ('loan','reloan','release') AND e.result IN (SELECT id FROM offline_loans WHERE car=?1))" : ''}
         OR (e.action IN ('issue','hold','resolve','maintenance') AND e.result IN (SELECT id FROM issues WHERE car=?1)))
       ${before ? ' AND e.seq<?2' : ''} ORDER BY e.seq DESC LIMIT 21`,
       id(),
@@ -91,7 +117,8 @@ async function business(req, url, user, env, ctx) {
   if (route === 'hr/statistics' || route === 'hr/records')
     return Response.json(await statistics(db, q, now, route === 'hr/records'))
   if (route === 'hr/history') return Response.json(await history(db, id(), now, user))
-  if (route === 'hr/month') return Response.json(await monthData(db, q.get('month'), now))
+  if (route === 'hr/month')
+    return Response.json(await monthData(db, q.get('month'), now, automatic(env)))
   if (route === 'hr/report' || route === 'hr/export')
     return reportData(db, q, now, route === 'hr/export', user)
   if (route === 'reminders') return Response.json(await reminders(db, user, now, team(env)))
@@ -114,32 +141,20 @@ async function business(req, url, user, env, ctx) {
   }
   const day = q.get('day')
   if (day) check(/^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)), '日期错误。')
+  const management = user.hr && q.get('management') === '1'
+  if (route === 'board')
+    return Response.json(await readBoard(env, ctx, user, now, day, q.get('current') === '1', management))
   const data = await snapshot(db, now, false, {
     user,
     day,
+    offline: automatic(env),
     multi: team(env),
-    currentOnly: route === 'hr/choices' || (route === 'board' && q.get('current') === '1'),
+    currentOnly: route === 'hr/choices',
     assignment: route === 'hr/choices' ? id() : null,
     overdue: route === 'hr/choices' && q.get('handover') === 'overdue',
-    management: user.hr && q.get('management') === '1',
+    management,
   })
   switch (route) {
-    case 'board':
-      if (
-        ctx?.waitUntil &&
-        data.trips.some(
-          (t) =>
-            t.oa === 'review' &&
-            (t.method !== 'company' || t.retro || t.end > now) &&
-            (user.hr || t.uid === user.id)
-        )
-      )
-        ctx.waitUntil(syncApprovals(env, false, user.hr ? null : user.id).catch(() => {}))
-      return Response.json({
-        ...board(data, user, day),
-        directApproval: directApproval(env),
-        workNotices: enabled(env),
-      })
     case 'return.ics':
       return calendar(data, user, id())
     case 'hr/choices':
@@ -149,7 +164,7 @@ async function business(req, url, user, env, ctx) {
   }
 }
 // ZZ test organization only. All business requests execute in Workers and D1.
-function protect(response) {
+function protect(response, asset = '') {
   const h = new Headers()
   for (const key of [
     'content-type',
@@ -171,7 +186,12 @@ function protect(response) {
   h.set('X-Frame-Options', 'DENY')
   h.set('Referrer-Policy', 'no-referrer')
   h.set('X-Robots-Tag', 'noindex, nofollow')
-  h.set('Cache-Control', 'private, no-store')
+  const versioned =
+    response.status === 200 &&
+    !response.headers.has('set-cookie') &&
+    /^\/assets\/[\w-]+-[\w-]{8}\.(?:js|css)$/.test(asset) &&
+    /^(?:application\/javascript|text\/(?:css|javascript))(?:;|$)/i.test(h.get('content-type') || '')
+  h.set('Cache-Control', versioned ? 'public, max-age=31536000, immutable' : 'private, no-store')
   return new Response(response.body, { status: response.status, headers: h })
 }
 const error = (status, message) => protect(Response.json({ error: message }, { status }))
@@ -204,9 +224,7 @@ export default {
       url.protocol !== 'https:' ||
       url.port ||
       !(
-        team(env)
-          ? [env.APP_HOST]
-          : ['fleet-worker.example.invalid', 'fleet-entry.example.invalid']
+        team(env) ? [env.APP_HOST] : ['fleet-worker.example.invalid', 'fleet-entry.example.invalid']
       ).includes(url.hostname)
     )
       return error(403, '无效的入口。')
@@ -217,7 +235,7 @@ export default {
         /^\/assets\/[\w-]+\.(js|css)$/.test(url.pathname))
     ) {
       const file = url.pathname === '/' ? '/index.html' : url.pathname
-      return protect(await env.ASSETS.fetch(new Request(new URL(file, url.origin))))
+      return protect(await env.ASSETS.fetch(new Request(new URL(file, url.origin))), file)
     }
     const ready = !!(
       env.DB &&
@@ -240,7 +258,8 @@ export default {
           env.DB,
           `SELECT 1 ok
           WHERE NOT EXISTS(SELECT s.delegated FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
-          AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='member_identity10')`
+          AND (SELECT count(*) FROM sqlite_master WHERE name IN
+            ('member_identity10','workbench_web105','workbench_link105','workbench_lock105','workbench_unique105','offline_loans','loan_end106'))=7`
         ).catch(() => null))
       const directoryReady = auto
         ? !!intake && !!(await available(env).catch(() => null))
@@ -254,7 +273,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.3' : 'cloud-10.1',
+            version: auto ? 'cloud-10.6' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
@@ -275,7 +294,15 @@ export default {
     )
       return error(404, '接口不存在。')
     try {
-      return protect(await authorize(req, env, url, (user) => business(req, url, user, env, ctx)))
+      const openBoard =
+        ['/api/v1/config', '/api/v1/dingtalk/login'].includes(url.pathname) &&
+        automatic(env) &&
+        req.headers.get('x-fleet-initial') === 'current'
+          ? (user) => readBoard(env, ctx, user, nowChina(), '', true, false)
+          : undefined
+      return protect(
+        await authorize(req, env, url, (user) => business(req, url, user, env, ctx), openBoard)
+      )
     } catch (e) {
       if (e instanceof Fault) return error(e.status, e.message)
       return error(503, '云端服务暂不可用，请稍后核对记录。')

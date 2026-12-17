@@ -50,6 +50,31 @@ const people = ref(false)
     <People v-if="people" @close="people = false" />
   </div>
   <div class="tiles"><VehicleStrip /></div>
+  <section v-if="b.loans?.length" class="panel offline-loans">
+    <div class="section">
+      <h2>线下借车</h2>
+      <small>到点自动释放，未还请提前改时间</small>
+    </div>
+    <article v-for="x in b.loans" :key="x.id" class="task">
+      <div class="row">
+        <b>{{ b.cars.find((c) => c.id === x.car)?.plate }}</b>
+        <span class="badge" :class="x.start > b.now ? 'blue' : 'ink'">
+          {{ x.start > b.now ? '待借出' : '借出中' }}
+        </span>
+        <span>{{ full(x.start) }} 至 {{ full(x.end) }}</span>
+      </div>
+      <p v-if="x.note">{{ x.note }}</p>
+      <div class="row">
+        <small>{{ x.manager }} 登记</small>
+        <div class="actions">
+          <button class="text" @click="show('reloan', undefined, x.id)">修改</button>
+          <button class="soft" @click="show('release', undefined, x.id)">
+            {{ x.start > b.now ? '取消计划' : '提前释放' }}
+          </button>
+        </div>
+      </div>
+    </article>
+  </section>
   <details v-if="b.retired?.length" class="panel" style="padding: 14px; margin-top: 12px">
     <summary>已删除车辆 · {{ b.retired.length }}</summary>
     <div class="line row" v-for="c in b.retired" :key="c.id">

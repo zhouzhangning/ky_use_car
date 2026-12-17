@@ -4,10 +4,12 @@ import { stmt } from '../deploy/cloudflare/common.mjs'
 export async function run({ db, login, apply, ready }) {
   const admin = await login('root')
   const staff = await login('person')
+  const beforeLogin = Date.now()
   const other = await login('other')
+  const afterLogin = Date.now()
   const uid = staff.user.id
   const history = () => staff.call('mine/history')
-  assert.equal((await ready()).version, 'cloud-10.3')
+  assert.equal((await ready()).version, 'cloud-10.6')
   assert.deepEqual(await history(), { owner: uid, trips: [] })
   const { id } = await apply(staff)
   await stmt(
@@ -27,6 +29,15 @@ export async function run({ db, login, apply, ready }) {
   ).run()
   const full = await staff.call('board?scope=personal')
   const current = await staff.call('board?scope=personal&current=1')
+  const open = (client) => client.call('config', undefined, 200, { 'X-Fleet-Initial': 'current' })
+  assert.equal((await staff.call('config')).initialBoard, undefined)
+  const initial = (await open(staff)).initialBoard
+  assert.deepEqual(initial.user, current.user)
+  assert.deepEqual(initial.mine, current.mine)
+  assert.equal(initial.active, undefined)
+  assert.equal(initial.issues, undefined)
+  assert.equal((await open(admin)).initialBoard.user.hr, true)
+  assert.deepEqual((await open(other)).initialBoard.mine, [])
   assert.equal(full.mine.length, 50)
   assert.deepEqual(
     current.mine.map((t) => [t.id, t.state]),
@@ -53,6 +64,22 @@ export async function run({ db, login, apply, ready }) {
   }
   await stmt(db, 'UPDATE directory SET active=0,rev=rev+1 WHERE uid=?', uid).run()
   await staff.call('mine/history', undefined, 401)
+  const revoked = await open(staff)
+  assert.equal(revoked.user, null)
+  assert.equal(revoked.initialBoard, undefined)
+  const query = 'SELECT session FROM user_sessions WHERE uid=?'
+  const session = () =>
+    stmt(db, 'SELECT until FROM sessions WHERE id IN (' + query + ')', other.user.id).first()
+  const { until } = await session()
+  const lifetime = 8 * 60 * 60 * 1000
+  assert.ok(until >= beforeLogin + lifetime && until <= afterLogin + lifetime)
+  for (let i = 0; i < 3; i++) assert.equal((await open(other)).user.id, other.user.id)
+  assert.equal((await session()).until, until, 'reopening cannot silently extend the session')
+  await stmt(db, 'UPDATE sessions SET until=0 WHERE id IN (' + query + ')', other.user.id).run()
+  const expired = await open(other)
+  assert.equal(expired.user, null)
+  assert.equal(expired.initialBoard, undefined)
+  console.log('PASS three reopens, fixed 8-hour expiry, expired session returns no board')
   console.log(
     'PASS live board preserves older approvals, legacy client, 50 closed records, expiry, identity and revocation'
   )

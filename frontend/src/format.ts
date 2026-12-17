@@ -51,6 +51,7 @@ const tones: Record<string, string> = {
   late: 'red',
   blocked: 'amber',
   预约用车中: 'ink',
+  线下借出: 'ink',
   等待交接: 'amber',
   超时待收车: 'red',
   待收车: 'amber',
@@ -67,6 +68,9 @@ const tones: Record<string, string> = {
 }
 export const tone = (s: string) => tones[s] || ''
 export const verbs: Record<string, string> = {
+  loan: '登记线下借车',
+  reloan: '修改线下借车',
+  release: '结束线下借车',
   maintenance: '保养计划',
   retire: '删除车辆',
   restore: '恢复车辆',

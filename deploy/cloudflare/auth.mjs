@@ -1,6 +1,6 @@
-import { check, hash, random, bytes, hex, row, stmt } from './common.mjs'
+import { body, check, hash, random, bytes, hex, row, stmt } from './common.mjs'
 import { settings, team, identify, current, automatic } from './identity.mjs'
-import { enroll } from './people.mjs'
+import { enroll, workbenchMember } from './people.mjs'
 const loginCookie = '__Host-FleetPhone',
   guestCookie = '__Host-FleetAttempt'
 const cookie = (name, value, ttl) =>
@@ -109,23 +109,68 @@ async function callback(req, env, url) {
     error = 'network'
   }
   if (typeof error === 'string') return next('/#login-' + error)
+  const headers = new Headers()
+  const { id: sid } = await createSession(env, error, headers)
+  // A completed, explicit OAuth fallback may open this session once without
+  // re-running the failed JS bridge. Never accept a client-supplied bypass flag.
+  if (automatic(env)) await attach(env, headers, guestCookie, await sign(env, 'oauth:' + sid), 60)
+  else headers.append('Set-Cookie', cookie(guestCookie, '', 0))
+  return next('/', headers)
+}
+async function createSession(env, member, headers, previous = null) {
   const sid = random()
+  const now = Date.now()
   await env.DB.batch([
+    ...(previous ? [stmt(env.DB, 'DELETE FROM sessions WHERE id=?', previous)] : []),
+    stmt(env.DB, 'DELETE FROM sessions WHERE until<=?', now),
     stmt(
       env.DB,
       'INSERT INTO sessions(id,until,nickname) VALUES(?,?,?)',
       sid,
-      Date.now() + 28800000,
-      error.nickname ?? null
+      now + 28800000,
+      member.nickname ?? null
     ),
     ...(team(env)
-      ? [stmt(env.DB, 'INSERT INTO user_sessions VALUES(?,?,?)', sid, error.id, error.rev)]
+      ? [stmt(env.DB, 'INSERT INTO user_sessions VALUES(?,?,?)', sid, member.id, member.rev)]
       : []),
   ])
-  const headers = new Headers()
   await attach(env, headers, loginCookie, sid, 28800)
-  headers.append('Set-Cookie', cookie(guestCookie, '', 0))
-  return next('/', headers)
+  return { id: sid }
+}
+async function workbenchLogin(req, env, previous, openBoard) {
+  const guest = await read(req, env, guestCookie)
+  check(guest && req.headers.get('x-csrf-token') === (await csrf(env, guest)), '请重新打开应用。', 401)
+  const { corpId, code } = await body(req)
+  check(corpId === env.CORP_ID, '请切换到应用所属企业。', 403)
+  check(typeof code === 'string' && /^[^\s\x00-\x1f]{1,1024}$/.test(code), '免登授权码无效。')
+  const member = await workbenchMember(env, code)
+  if (typeof member === 'string') {
+    const retryable = ['token', 'directory', 'info'].includes(member)
+    const error =
+      {
+        org: '请切换到应用所属企业。',
+        disabled: '用车账号已停用，请联系系统管理员。',
+        inactive: '钉钉账号尚未激活或已停用。',
+        scope: '当前账号不在用车开放范围内。',
+        missing: '未在企业通讯录中找到当前员工。',
+        department: '无法确定所属部门，请联系管理员。',
+        conflict: '员工身份与原绑定不一致，请联系管理员核对。',
+      }[member] || '未能自动确认钉钉身份，请重试或使用授权登录。'
+    const headers = new Headers()
+    if (!retryable && previous) {
+      await stmt(env.DB, 'DELETE FROM sessions WHERE id=?', previous.id).run()
+      headers.append('Set-Cookie', cookie(loginCookie, '', 0))
+    }
+    return Response.json({ error }, { status: retryable ? 503 : 403, headers })
+  }
+  const h = new Headers()
+  const active = previous?.until > Date.now() && (await current(env, previous))
+  const same = active && active.id === member.id && active.rev === member.rev
+  const session = same ? previous : await createSession(env, member, h, previous?.id)
+  const actor = same ? active : await current(env, session)
+  check(actor && actor.id === member.id, '人员权限已变化，请重试。', 403)
+  h.append('Set-Cookie', cookie(guestCookie, '', 0))
+  return config(req, env, session, actor, openBoard, h, true)
 }
 async function start(req, env, url) {
   const id = await read(req, env, guestCookie)
@@ -162,9 +207,8 @@ async function start(req, env, url) {
 }
 const importPublic = (s) =>
   crypto.subtle.importKey('spki', decode(s), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
-async function config(req, env, s, actor) {
+async function config(req, env, s, actor, openBoard, h = new Headers(), workbench = false) {
   const { clientId, corpId } = settings(env)
-  const h = new Headers()
   const id = s?.id || (await read(req, env, guestCookie)) || random()
   if (!s) await attach(env, h, guestCookie, id, 600)
   const pub = req.headers.get('x-fleet-public')
@@ -187,12 +231,14 @@ async function config(req, env, s, actor) {
       mode: 'production',
       accounts: {},
       user: s ? actor : null,
+      initialBoard: s && actor && openBoard ? await openBoard(actor) : undefined,
       csrf: await csrf(env, id),
       ding: {
         corpId,
         clientId,
         scan: true,
         test: !team(env),
+        ...(workbench ? { workbench: true } : {}),
         ...(automatic(env) ? { automatic: true } : {}),
       },
     },
@@ -255,7 +301,7 @@ async function recover(req, env, url, h) {
   await attach(env, h, loginCookie, s.id, Math.ceil((valid.until - Date.now()) / 1000))
   return valid
 }
-export async function authorize(req, env, url, run) {
+export async function authorize(req, env, url, run, openBoard) {
   const path = url.pathname,
     write = req.method === 'POST'
   if (!write && path === '/ding/callback') return callback(req, env, url)
@@ -269,9 +315,28 @@ export async function authorize(req, env, url, run) {
   const id = await read(req, env, loginCookie)
   const headers = new Headers()
   let s = id && (await row(env.DB, 'SELECT * FROM sessions WHERE id=? AND until>?', id, Date.now()))
+  if (write && path === '/api/v1/dingtalk/login') {
+    check(automatic(env) && !url.search, '该入口未启用。', 404)
+    return workbenchLogin(req, env, s, openBoard)
+  }
   if (!write && path === '/api/v1/config') {
+    if (automatic(env)) {
+      const attempt = await read(req, env, guestCookie)
+      const confirmed = s && attempt && attempt === (await sign(env, 'oauth:' + s.id))
+      if (confirmed) headers.append('Set-Cookie', cookie(guestCookie, '', 0))
+      else if (req.headers.get('x-fleet-entry') === 'dingtalk')
+        return config(req, env, null, null, undefined, headers, true)
+    }
     const who = await current(env, s)
-    return config(req, env, who ? s : null, who)
+    return config(
+      req,
+      env,
+      who ? s : null,
+      who,
+      openBoard,
+      headers,
+      automatic(env) && req.headers.get('x-fleet-entry') === 'dingtalk'
+    )
   }
   if (!s) s = await recover(req, env, url, headers)
   const actor = await current(env, s)

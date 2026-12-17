@@ -102,7 +102,13 @@ watch(
           <i v-if="d === b.policy.last">截止</i>
         </template>
         <template v-else-if="month">
-          <span>{{ month.days[i].trips ? month.days[i].trips + ' 单' : '' }}</span>
+          <span>
+            {{
+              [month.days[i].trips && month.days[i].trips + ' 单', month.days[i].loans && '线下借车']
+                .filter(Boolean)
+                .join(' · ')
+            }}
+          </span>
           <small>{{ month.days[i].pending ? month.days[i].pending + ' 待派' : '' }}</small>
           <i v-if="month.days[i].paused" />
         </template>

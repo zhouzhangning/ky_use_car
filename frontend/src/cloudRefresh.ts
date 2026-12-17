@@ -3,7 +3,7 @@ import { reconnect } from './api'
 import { b, refresh, state } from './store'
 
 const idleAfter = 5 * 60 * 1000
-function nextDelay() {
+function normalDelay() {
   // A driver may leave the page open while waiting for a decision or using the car.
   const waiting = b.mine.some(
     (t) =>
@@ -15,6 +15,21 @@ function nextDelay() {
   if (!driving && state.idle) return 300000
   if (state.tab === 'desk') return 30000
   return driving ? 60000 : 120000
+}
+function nextDelay() {
+  let delay = normalDelay()
+  // A visible board should not keep showing a borrowed car after its return time.
+  // Use the server's Beijing minute. Fall back to the normal interval on errors.
+  if (!state.warning && !state.month && !state.calendar) {
+    const base = Date.parse(b.now + 'Z') + (Date.now() % 60000)
+    for (const x of b.plan || []) {
+      if (x.kind !== 'loan' || x.end <= b.now) continue
+      const boundary = x.start > b.now ? x.start : x.end
+      const ms = Date.parse(boundary + 'Z') - base
+      if (ms > 0) delay = Math.min(delay, ms + 1000)
+    }
+  }
+  return delay
 }
 
 export function useCloudRefresh() {

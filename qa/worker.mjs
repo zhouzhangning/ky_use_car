@@ -327,7 +327,10 @@ try {
   assert.equal(report.total, 4)
   await call('hr/export?format=xlsx&signature=bad', null, 409)
   const file = await call('hr/export?format=xlsx&signature=' + report.signature)
-  writeFileSync(resolve(tmpdir(), 'zz-fleet-cloud-check.xlsx'), new Uint8Array(await file.arrayBuffer()))
+  writeFileSync(
+    resolve(process.env.FLEET_QA_DIR || tmpdir(), 'zz-fleet-cloud-check.xlsx'),
+    new Uint8Array(await file.arrayBuffer())
+  )
   assert(
     (await (await call('hr/export?format=csv&signature=' + report.signature)).text()).includes('出差2')
   )
