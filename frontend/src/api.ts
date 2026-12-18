@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { phoneTransport } from './phoneSession'
 import type { Board, CommandData, Config } from './types'
+import type { CopyChange } from './people'
 const phone = import.meta.env.MODE === 'phone' || import.meta.env.MODE === 'cloud'
 const request = phone ? phoneTransport() : window.fetch.bind(window)
 export const reconnect = ref(false)
@@ -64,7 +65,7 @@ export async function config(login?: CommandData, guest?: Config) {
   }
   return cfg
 }
-async function response(path: string, data?: CommandData) {
+async function response(path: string, data?: CommandData | CopyChange) {
   const headers: Record<string, string> = demo ? { 'X-Demo-User': identity } : {}
   if (import.meta.env.MODE === 'cloud' && (path === 'config' || path === 'dingtalk/login')) {
     headers['X-Fleet-Initial'] = 'current'
@@ -104,7 +105,8 @@ async function response(path: string, data?: CommandData) {
       (res.status === 401 && !path.endsWith('login')) ||
       (res.status === 403 && path.startsWith('board?') && import.meta.env.MODE === 'cloud')
     ) {
-      reconnectMessage.value = path === 'commands' && data?.action === 'apply' ? error.error || '' : ''
+      reconnectMessage.value =
+        path === 'commands' && data && 'action' in data && data.action === 'apply' ? error.error || '' : ''
       expiredRead.value = !data && res.status === 401 && path !== 'config'
       if (phone) reconnect.value = true
       else location.reload()
@@ -113,7 +115,7 @@ async function response(path: string, data?: CommandData) {
   }
   return res
 }
-export async function api<T>(path: string, data?: CommandData): Promise<T> {
+export async function api<T>(path: string, data?: CommandData | CopyChange): Promise<T> {
   return (await response(path, data)).json()
 }
 export async function download(path: string, name: string) {

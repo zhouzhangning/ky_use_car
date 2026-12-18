@@ -1,6 +1,6 @@
 import { access } from './approval.mjs'
 import { check, hash, nowChina, random, row, stmt } from './common.mjs'
-import { dingId, directApproval, eligibleDirectory } from './identity.mjs'
+import { automatic, dingId, directApproval, eligibleDirectory } from './identity.mjs'
 
 // Only a positive organization lookup can grant access. Transport and permission
 // failures are never interpreted as a departure.
@@ -85,21 +85,18 @@ export async function requireDuty(env) {
 }
 // The audit record and the change share a transaction. A stale target or a revoked
 // operator makes actor NULL and aborts the whole batch, including the session trigger.
-function audit(db, uid, rev, detail, operator, ccGrant) {
+function audit(db, uid, rev, detail, operator) {
   const actor = operator
     ? '(SELECT display_name FROM directory WHERE uid=? AND active=1 AND hr=1 AND rev=?)'
     : "'系统'"
   return stmt(
     db,
     `INSERT INTO events(happened,actor,action,detail,uid,token,fingerprint,result)
-    VALUES(?,(SELECT ${actor} FROM directory WHERE uid=? AND rev=?
-      ${ccGrant === undefined ? '' : "AND active=1 AND coalesce((SELECT grant_id FROM approval_cc WHERE uid=directory.uid),'')=?"}
-    ),'member',?,?,?,?,?)`,
+    VALUES(?,(SELECT ${actor} FROM directory WHERE uid=? AND rev=?),'member',?,?,?,?,?)`,
     nowChina(),
     ...(operator ? [operator.id, operator.rev] : []),
     uid,
     rev,
-    ...(ccGrant === undefined ? [] : [ccGrant]),
     detail,
     operator?.id || 'system',
     random(16),
@@ -174,6 +171,22 @@ async function change(env, m, op, operator, p) {
     active !== m.active
   const batch = []
   if (changed) {
+    if (!active || department !== m.department) {
+      // cc_revoke107 removes this grant in the same transaction as the profile update.
+      batch.push(
+        stmt(
+          db,
+          `INSERT INTO events(happened,actor,action,detail,uid,token,fingerprint,result)
+        SELECT ?,?,'member',?,?,?,'cc:108',0 FROM approval_cc WHERE uid=?`,
+          nowChina(),
+          operator?.name || '系统',
+          '自动移除 · ' + copyLabel(m) + (active ? ' · 部门变更' : ' · 账号停用'),
+          operator?.id || 'system',
+          random(16),
+          m.uid
+        )
+      )
+    }
     batch.push(
       audit(
         db,
@@ -377,51 +390,10 @@ export async function manage(env, user, c) {
   requireAdmin(user)
   check(c.scope === 'hr', '请在 HR 管理中操作。', 403)
   const { id, rev, operation: op } = c
+  check(op !== 'copy', '单人勾选入口已关闭，请刷新后在「审批抄送」中编辑。', 403)
   check(typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) && Number.isSafeInteger(rev))
   const m = await byUid(env, id)
   check(m && m.rev === rev, '人员状态已变化，请刷新后再操作。', 409)
-  if (op === 'copy') {
-    check(
-      !directApproval(env) &&
-        m.active &&
-        (c.enabled === 0 || c.enabled === 1) &&
-        typeof c.grant === 'string' &&
-        (c.enabled ? c.grant === '' : /^[a-f0-9]{32}$/.test(c.grant)),
-      '请刷新抄送设置后再操作。'
-    )
-    if (c.enabled) {
-      const verified = await refresh(env, m, user)
-      check(!verified.changed && !verified.issue, '成员信息已变化，请刷新后再选择。', 409)
-    }
-    const db = env.DB
-    const grant = c.enabled ? random(16) : ''
-    try {
-      await db.batch([
-        audit(
-          db,
-          id,
-          rev,
-          (c.enabled ? '开启' : '关闭') + '审批通过抄送 · ' + m.display_name,
-          user,
-          c.grant
-        ),
-        c.enabled
-          ? stmt(db, 'INSERT INTO approval_cc(uid,grant_id) VALUES(?,?)', id, grant)
-          : stmt(db, 'DELETE FROM approval_cc WHERE uid=? AND grant_id=?', id, c.grant),
-      ])
-    } catch (e) {
-      const current = await byUid(env, user.id)
-      check(current?.rev === user.rev, '操作权限已变化，请重新登录。', 403)
-      const prior = await row(db, 'SELECT grant_id FROM approval_cc WHERE uid=?', id)
-      check(
-        (prior?.grant_id || '') === c.grant && (await byUid(env, id))?.rev === rev,
-        '人员或抄送设置已变化，请重新查询。',
-        409
-      )
-      throw e
-    }
-    return { grant, message: c.enabled ? '已开启审批通过抄送' : '已取消审批通过抄送' }
-  }
   check(['grant', 'promote', 'revoke', 'disable', 'restore', 'sync'].includes(op))
   check((op === 'restore') === !m.active, '当前状态不允许操作。', 409)
   if (op !== 'sync') {
@@ -455,25 +427,39 @@ export async function manage(env, user, c) {
   await change(env, m, op, user)
   return { message: '人员权限已更新' }
 }
-export async function members(env, user, q) {
+export async function members(env, user, q, selected) {
   requireAdmin(user)
   const term = (q.get('q') || '').trim()
   const page = Number(q.get('page') || 1)
   check(term.length <= 100 && Number.isSafeInteger(page) && page > 0 && page <= 100000)
+  if (selected) check(selected.scope === 'hr' && dingId(selected.ding))
+  const dept = q.get('department')
+  if (dept !== null) check(/^[1-9]\d*$/.test(dept) && Number.isSafeInteger(Number(dept)))
   const roster = eligibleDirectory(env)
   const { results } = await stmt(
     env.DB,
-    `SELECT page.*,live.uid AS eligible,cc.grant_id FROM (${fields}
-      WHERE (instr(d.display_name,?1)>0 OR CAST(d.department AS TEXT)=?1 OR substr(d.uid,1,8)=lower(?1))
+    `SELECT page.*,live.uid AS eligible FROM (${fields}
+      WHERE ${
+        selected
+          ? 'd.ding=?1'
+          : dept !== null
+            ? 'd.department=?1'
+            : '(instr(d.display_name,?1)>0 OR CAST(d.department AS TEXT)=?1 OR substr(d.uid,1,8)=lower(?1))'
+      }
     ORDER BY (s.issue<>'' AND d.active=1) DESC,d.hr DESC,d.active DESC,d.display_name,d.uid LIMIT 21 OFFSET ?2) page
-    LEFT JOIN (${roster.sql}) live ON page.uid=live.uid LEFT JOIN approval_cc cc ON cc.uid=page.uid`,
-    term,
+    LEFT JOIN (${roster.sql}) live ON page.uid=live.uid`,
+    selected ? selected.ding : dept !== null ? Number(dept) : term,
     (page - 1) * 20,
     ...roster.params
   ).all()
+  if (selected) check(results.length === 1, '该成员尚未登记，请先登录一次用车应用。', 404)
+  const canAssign = await canAssignAdmins(env, user)
   return {
     more: results.length > 20,
-    canAssignAdmins: await canAssignAdmins(env, user),
+    canAssignAdmins: canAssign,
+    ...(canAssign && !directApproval(env) && !selected && !q.has('picker')
+      ? { copyCount: (await row(env.DB, 'SELECT count(*) n FROM approval_cc')).n }
+      : {}),
     people: results.slice(0, 20).map((m) => ({
       id: m.uid,
       rev: m.rev,
@@ -483,7 +469,6 @@ export async function members(env, user, q) {
       hr: !!m.eligible && !!m.hr,
       admin: !!m.eligible && !!m.hr && !!(m.managed || m.delegated),
       primary: env.TEAM_ACCESS.admins.includes(m.ding),
-      ...(!directApproval(env) && m.active ? { ccGrant: m.grant_id || '' } : {}),
       needsSync: !!m.active && !m.eligible,
       checked: m.checked,
       issue: m.active && !m.eligible ? '部署权限已变更，请同步人员信息。' : issues[m.issue] || '',
@@ -496,4 +481,166 @@ export async function members(env, user, q) {
             : '缺少审批人',
     })),
   }
+}
+
+export async function departments(env, user) {
+  requireAdmin(user)
+  const { results } = await stmt(
+    env.DB,
+    'SELECT department, count(*) AS count FROM directory GROUP BY department ORDER BY department'
+  ).all()
+  return { departments: results }
+}
+
+// Never put directory IDs or per-recipient grants in the ordinary people response.
+const copyLabel = (m) => m.display_name + '（部门 ' + m.department + ' · ' + m.uid.slice(0, 8) + '）'
+const listed = `SELECT d.uid,d.display_name,d.department,d.rev,c.grant_id
+  FROM approval_cc c JOIN directory d ON d.uid=c.uid ORDER BY c.uid`
+const snapshot = async (db) => {
+  const { results } = await stmt(db, listed).all()
+  const key = results.map((m) => [m.uid, m.rev, m.grant_id].join(':')).join(',')
+  return { results, key, version: await hash(key) }
+}
+async function requireOwner(env, user) {
+  requireAdmin(user)
+  check(
+    automatic(env) && !directApproval(env) && (await canAssignAdmins(env, user)),
+    '仅初始管理员可管理审批抄送。',
+    403
+  )
+}
+export async function copies(env, user, history = false) {
+  await requireOwner(env, user)
+  if (history) {
+    // Keep these records private, including the old per-person events from 10.7.
+    const { results } = await stmt(
+      env.DB,
+      `SELECT seq,happened,actor,detail FROM events
+      WHERE action='member' AND (fingerprint='cc:108'
+        OR detail LIKE '开启审批通过抄送 · %' OR detail LIKE '关闭审批通过抄送 · %')
+      ORDER BY seq DESC LIMIT 30`
+    ).all()
+    return { history: results }
+  }
+  const { results, version } = await snapshot(env.DB)
+  return {
+    version,
+    recipients: results.map((m) => ({
+      id: m.uid,
+      rev: m.rev,
+      name: m.display_name,
+      department: m.department,
+    })),
+  }
+}
+const stale = '名单或人员信息已变化，请重新打开审批抄送并核对。'
+export async function saveCopies(env, user, c) {
+  await requireOwner(env, user)
+  check(c.scope === 'hr', '请在 HR 管理中操作。', 403)
+  const { add, remove, version } = c
+  const valid = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
+  check(
+    Array.isArray(add) &&
+      Array.isArray(remove) &&
+      add.length + remove.length > 0 &&
+      add.every((m) => valid(m?.id) && Number.isSafeInteger(m.rev)) &&
+      remove.every(valid) &&
+      new Set([...add.map((m) => m.id), ...remove]).size === add.length + remove.length
+  )
+  const db = env.DB
+  const before = await snapshot(db)
+  const current = new Map(before.results.map((m) => [m.uid, m]))
+  check(
+    before.version === version &&
+      remove.every((id) => current.has(id)) &&
+      add.every((m) => !current.has(m.id)),
+    stale,
+    409
+  )
+  check(current.size + add.length !== remove.length || c.clear === 1, '请明确确认清空名单。')
+  const changes = add.map(({ id, rev }) => ({ id, rev, grant: random(16) }))
+  const incoming = JSON.stringify(changes)
+  const lines = []
+  if (add.length) {
+    const { results } = await stmt(
+      db,
+      fields +
+        "JOIN json_each(?) a ON d.uid=json_extract(a.value,'$.id') AND d.rev=json_extract(a.value,'$.rev') WHERE d.active=1",
+      incoming
+    ).all()
+    check(results.length === add.length, stale, 409)
+    // Validate before writing anything. A mismatched profile must be synced and reselected.
+    for (let i = 0; i < results.length; i += 5) {
+      await Promise.all(
+        results.slice(i, i + 5).map(async (m) => {
+          const p = await details(env, m.ding, m.union_hash).catch(() => null)
+          check(p, issues.directory, 503)
+          check(
+            !p.issue &&
+              p.department === m.department &&
+              p.name === m.display_name &&
+              p.managed === m.managed &&
+              p.reviewer === m.reviewer,
+            m.display_name + ' 的通讯录资料已变化，请先同步人员信息。',
+            409
+          )
+        })
+      )
+    }
+    for (const m of results) lines.push('新增 · ' + copyLabel(m))
+  }
+  for (const id of remove) lines.push('移除 · ' + copyLabel(current.get(id)))
+  // The NOT NULL actor guard and all mutations share a D1 transaction. Check the
+  // exact grants (including re-adds), target revisions and owner again at commit.
+  const batch = [
+    stmt(
+      db,
+      `INSERT INTO events(happened,actor,action,detail,uid,token,fingerprint,result)
+    VALUES(?,(SELECT d.display_name FROM directory d JOIN member_sync s ON s.uid=d.uid
+      WHERE d.uid=? AND d.rev=? AND d.active=1 AND d.hr=1 AND s.managed=1
+       AND d.ding IN (SELECT value FROM json_each(?))
+       AND coalesce((SELECT group_concat(uid||':'||rev||':'||grant_id,',') FROM (${listed})), '')=?
+       AND (SELECT count(*) FROM json_each(?) a JOIN directory t ON t.uid=json_extract(a.value,'$.id')
+          WHERE t.rev=json_extract(a.value,'$.rev') AND t.active=1)=?
+    ),'member',?,?,?,'cc:108',0)`,
+      nowChina(),
+      user.id,
+      user.rev,
+      JSON.stringify(env.TEAM_ACCESS.admins),
+      before.key,
+      incoming,
+      add.length,
+      lines.join('\n'),
+      user.id,
+      random(16)
+    ),
+  ]
+  if (remove.length)
+    batch.push(
+      stmt(
+        db,
+        'DELETE FROM approval_cc WHERE uid IN (SELECT value FROM json_each(?))',
+        JSON.stringify(remove)
+      )
+    )
+  if (add.length)
+    batch.push(
+      stmt(
+        db,
+        `INSERT INTO approval_cc(uid,grant_id)
+    SELECT json_extract(value,'$.id'), json_extract(value,'$.grant') FROM json_each(?)`,
+        incoming
+      )
+    )
+  try {
+    await db.batch(batch)
+  } catch (e) {
+    await requireOwner(env, user)
+    if (
+      /NOT NULL constraint failed: events.actor|UNIQUE constraint failed: approval_cc/i.test(String(e))
+    )
+      check(false, stale, 409)
+    throw e
+  }
+  return copies(env, user)
 }

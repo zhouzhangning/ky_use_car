@@ -108,6 +108,10 @@ global.fetch = async (url, init) => {
     }
     case '/v1.0/oauth2/accessToken':
       return Response.json({ accessToken: 'stub', expireIn: 7200 })
+    case '/v1.0/oauth2/jsapiTickets':
+      assert.equal(init.method, 'POST')
+      assert.equal(init.headers['x-acs-dingtalk-access-token'], 'stub')
+      return Response.json({ jsapiTicket: 'local-ticket', expireIn: 7200 })
     case '/topapi/v2/user/getuserinfo': {
       assert.equal(path.origin, 'https://oapi.dingtalk.com')
       assert.equal(path.searchParams.get('access_token'), 'stub')

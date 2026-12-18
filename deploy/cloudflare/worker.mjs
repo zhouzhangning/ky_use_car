@@ -2,11 +2,15 @@ import { enabled, notify } from './notices.mjs'
 import { monitor } from './availability.mjs'
 export { Availability } from './availability.mjs'
 import { dutyEnabled } from './dispatch-notices.mjs'
+import { pickerConfig } from './picker.mjs'
 import { automatic, displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
 import {
   available,
+  copies,
+  departments,
   manage,
   members,
+  saveCopies,
   requireDuty,
   syncMembers,
   verifyApplicant,
@@ -56,6 +60,12 @@ async function business(req, url, user, env, ctx) {
     q = url.searchParams,
     now = nowChina()
   if (req.method === 'POST') {
+    if (route === 'hr/people/copies' && !url.search)
+      return Response.json(await saveCopies(env, user, await body(req)))
+    if (route === 'hr/people/picker' && !url.search)
+      return Response.json(await pickerConfig(env, user, await body(req)))
+    if (route === 'hr/people/lookup' && !url.search)
+      return Response.json(await members(env, user, q, await body(req)))
     if (route === 'hr/people' && !url.search)
       return Response.json(await manage(env, user, await body(req)))
     if (route === 'hr/reconcile' && !url.search) {
@@ -101,6 +111,8 @@ async function business(req, url, user, env, ctx) {
   }
   if (route.startsWith('hr/')) check(user.hr, '无权操作。', 403)
   if (route === 'hr/people') return Response.json(await members(env, user, q))
+  if (route === 'hr/people/departments') return Response.json(await departments(env, user))
+  if (route === 'hr/people/copies') return Response.json(await copies(env, user, q.get('history') === '1'))
   const id = () => number(q.get('id'))
   if (route === 'hr/vehicle') {
     const before = q.get('before')
@@ -295,7 +307,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.7' : 'cloud-10.1',
+            version: auto ? 'cloud-10.8' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,

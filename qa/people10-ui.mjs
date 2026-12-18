@@ -56,7 +56,6 @@ try {
         id: i ? String(i).repeat(32) : user.id,
         name,
         active: true,
-        ccGrant: '',
         rev: 1,
         hr: i < 2,
         admin: !i,
@@ -67,7 +66,51 @@ try {
         issue: i === 3 ? '通讯录核验失败，请检查权限或稍后重试' : '',
       })
     )
-    const page = await browser.newPage({ viewport: { width, height: width === 320 ? 640 : 844 } })
+    const native = width === 390 && role === 'admin'
+    const page = await browser.newPage({
+      viewport: { width, height: width === 320 ? 640 : 844 },
+      ...(native
+        ? { userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 DingTalk/7.6.0' }
+        : {}),
+    })
+    let recipients = [],
+      saves = 0,
+      signed = 0,
+      lookups = 0
+    if (native)
+      await page.addInitScript(() => {
+        window.nuva = {
+          require: () => (ok, fail, group, api, data) => {
+            if (
+              group + '.' + api === 'runtime.permission.requestJsApis' &&
+              data.corpId === 'test-org' &&
+              data.jsApiList.includes('biz.contact.complexPicker')
+            )
+              return ok({})
+            if (
+              group + '.' + api === 'biz.contact.complexPicker' &&
+              data.corpId === 'test-org' &&
+              data.appId === '12' &&
+              data.multiple === false &&
+              data.maxUsers === 1 &&
+              !data.responseUserOnly
+            ) {
+              if (window.delaySelection) {
+                window.lateSelection = () => ok({ users: [{ emplId: 'staff' }] })
+                return
+              }
+              if (window.returnDepartment)
+                return ok({ departments: [{ id: 26 }], users: [{ emplId: 'staff' }], selectedCount: 1 })
+              return ok({
+                users: [{ emplId: 'staff', name: '错误姓名' }],
+                departments: [],
+                selectedCount: 1,
+              })
+            }
+            fail({ errorCode: '2', errorMessage: 'unexpected JSAPI' })
+          },
+        }
+      })
     page.on('pageerror', (e) => errors.push(e.message))
     page.setDefaultTimeout(6500)
     await page.route('**/*', async (route) => {
@@ -96,21 +139,55 @@ try {
         applications.push(route.request().postDataJSON())
         return send({ id: 1 })
       }
+      if (p === '/api/v1/hr/people/picker') {
+        signed++
+        return send({
+          corpId: 'test-org',
+          agentId: '12',
+          signature: 'signature',
+          nonceStr: 'abc',
+          timeStamp: 100,
+        })
+      }
+      if (p === '/api/v1/hr/people/lookup') {
+        lookups++
+        assert.equal(route.request().postDataJSON().ding, 'staff')
+        return send({ people: [people[2]] })
+      }
+      if (p === '/api/v1/hr/people/departments')
+        return send({
+          departments: [
+            { department: 12, count: 3 },
+            { department: 26, count: 1 },
+          ],
+        })
+      if (p === '/api/v1/hr/people/copies') {
+        assert.equal(role, 'admin')
+        if (url.searchParams.has('history'))
+          return send({
+            history: [{ seq: 1, actor: user.name, happened: now, detail: '新增 · 周小妍' }],
+          })
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataJSON()
+          assert.deepEqual(body, {
+            scope: 'hr',
+            version: String(saves),
+            add: saves ? [] : [{ id: people[2].id, rev: 1 }],
+            remove: saves ? [people[2].id] : [],
+            clear: saves ? 1 : 0,
+          })
+          recipients = saves ? [] : [people[2]]
+          saves++
+        }
+        return send({ version: String(saves), recipients })
+      }
       if (p === '/api/v1/hr/people') {
         if (!user.admin) errors.push('unauthorized call')
         if (route.request().method() === 'POST') {
           const { id, rev, operation, scope } = route.request().postDataJSON()
           const m = people.find((x) => x.id === id)
           if (m.rev !== rev || scope !== 'hr' || id !== people[2].id) errors.push('incorrect target')
-          if (operation === 'copy') {
-            const { enabled, grant } = route.request().postDataJSON()
-            if (grant !== m.ccGrant || ![0, 1].includes(enabled)) errors.push('incorrect copy state')
-            m.ccGrant = enabled ? 'a'.repeat(32) : ''
-            return send({
-              grant: m.ccGrant,
-              message: enabled ? '已开启审批通过抄送' : '已取消审批通过抄送',
-            })
-          }
+          assert.notEqual(operation, 'copy')
           if (operation !== 'sync') m.rev++
           if (['grant', 'revoke', 'promote'].includes(operation)) {
             m.hr = operation !== 'revoke'
@@ -123,7 +200,12 @@ try {
         const q = url.searchParams.get('q')
         return send({
           canAssignAdmins: role === 'admin',
-          people: people.filter((x) => x.name.includes(q) || String(x.department) === q),
+          ...(role === 'admin' ? { copyCount: recipients.length } : {}),
+          people: people.filter((x) =>
+            url.searchParams.has('department')
+              ? String(x.department) === url.searchParams.get('department')
+              : x.name.includes(q) || String(x.department) === q || x.id.slice(0, 8) === q
+          ),
           more: false,
         })
       }
@@ -136,7 +218,9 @@ try {
         await page.evaluate(() =>
           [
             document.documentElement,
-            ...document.querySelectorAll('dialog,dialog form,.people,.controls'),
+            ...document.querySelectorAll(
+              'dialog,dialog form,.people,.controls,.leaf,.tree,.cc-list,.tools'
+            ),
           ]
             .filter((e) => e.scrollWidth > e.clientWidth + 1)
             .map((e) => e.className || e.tagName)
@@ -164,18 +248,75 @@ try {
           await page.screenshot({
             path: resolve(process.env.PEOPLE_SCREENSHOTS, 'people-' + width + '.png'),
           })
-        const copy = dialog.getByRole('checkbox', { name: '周小妍 审批通过抄送' })
-        assert.equal(await copy.isChecked(), false)
-        await copy.click()
-        await dialog.getByText('周小妍 · 已开启审批通过抄送').waitFor()
-        assert.equal(await copy.isChecked(), true)
+        assert.equal(await dialog.getByRole('checkbox').count(), 0)
+        await button('组织架构').click()
+        if (!native) {
+          await dialog.getByRole('button', { name: /部门 26/ }).click()
+          await fit()
+          await button('查看').click()
+        }
+        await button('全部人员').waitFor()
+        assert.equal(await dialog.locator('article').count(), 1)
+        assert.match(await dialog.innerText(), /周小妍/)
+        await button('全部人员').click()
+        if (role === 'admin') {
+          await button('审批抄送 · 0 人').click()
+          await button('编辑名单').click()
+          assert.ok(await button('核对变更').isDisabled())
+          if (native) {
+            await page.evaluate(() => (window.delaySelection = true))
+            await button('添加人员').click()
+            await page.waitForFunction(() => !!window.lateSelection)
+            await button('改用已登记人员').click()
+            await page.evaluate(() => {
+              window.delaySelection = false
+              window.lateSelection()
+            })
+            await dialog.getByRole('button', { name: /部门 26/ }).click()
+            await button('添加').waitFor()
+            assert.equal(lookups, 1)
+            await button('返回编辑').click()
+            await page.evaluate(() => (window.returnDepartment = true))
+            await button('添加人员').click()
+            await dialog.getByText(/不能选择整个部门/).waitFor()
+            assert.equal(lookups, 1)
+            await button('返回编辑').click()
+            await page.evaluate(() => (window.returnDepartment = false))
+          }
+          await button('添加人员').click()
+          if (!native) {
+            await dialog.getByRole('searchbox').fill('周小妍')
+            await button('查询').click()
+            await button('添加').click()
+          }
+          await dialog.getByText('待新增', { exact: true }).waitFor()
+          await fit()
+          await button('取消').click()
+          await button('继续编辑').click()
+          await button('核对变更（1）').click()
+          await fit()
+          assert.equal(saves, 0)
+          await button('确认保存').click()
+          await button('变更记录').click()
+          await dialog.getByText('新增 · 周小妍').waitFor()
+          await button('返回审批抄送').click()
+          await button('编辑名单').click()
+          await button('移除').click()
+          await button('撤销').click()
+          assert.ok(await button('核对变更').isDisabled())
+          await button('移除').click()
+          await button('核对变更（1）').click()
+          await button('确认清空名单').click()
+          await dialog.getByText('暂未设置收件人').waitFor()
+          assert.equal(saves, 2)
+          assert.equal(signed, native ? 1 : 0)
+          assert.equal(lookups, native ? 2 : 0)
+          await button('返回人员与权限').click()
+        } else assert.equal(await dialog.getByText(/审批抄送/).count(), 0)
         await dialog.getByRole('searchbox').fill('26')
         await button('查询').click()
         await dialog.getByText('赵明', { exact: true }).waitFor({ state: 'detached' })
-        assert.equal(await copy.isChecked(), true)
-        await copy.click()
-        await dialog.getByText('周小妍 · 已取消审批通过抄送').waitFor()
-        assert.equal(await copy.isChecked(), false)
+        assert.equal(await dialog.getByRole('checkbox').count(), 0)
         await button('改角色').click()
         assert.ok(await button('保存角色').isDisabled())
         assert.equal(await dialog.getByRole('radio').count(), role === 'admin' ? 3 : 2)
