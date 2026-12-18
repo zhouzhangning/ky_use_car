@@ -1,4 +1,5 @@
 import { enabled } from './notices.mjs'
+import { privatePlate } from '../../shared/privatePlate.mjs'
 import {
   schedule,
   lifecycle,
@@ -1096,7 +1097,13 @@ async function mutate(db, d, user, c, env) {
     const remark = c.remark ? text(c.remark, 280) : ''
     check(method !== 'other' || remark, '选择其它时请填写备注。')
     // Old clients used free text for a company dispatch. Never infer an exemption from that text.
-    const purpose = c.method == null ? text(c.purpose) : methods[method] + (remark ? ' · ' + remark : '')
+    let description = methods[method]
+    if (automatic(env) && method === 'private') {
+      const plate = privatePlate(c.privatePlate)
+      check(plate, '请填写完整的自用车车牌号，例如浙A12345。')
+      description += ' 车牌：' + plate
+    }
+    const purpose = c.method == null ? text(c.purpose) : description + (remark ? ' · ' + remark : '')
     check(!/^其它(?:\s*·)?$/.test(purpose), '选择其它时请填写备注。')
     // One active request per person and overlapping interval, regardless of wording.
     // A failed send can still be retried by HR. It reserves the interval until closed or expired.

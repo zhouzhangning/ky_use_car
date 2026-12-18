@@ -14,6 +14,7 @@ interface Person {
   active: boolean
   admin: boolean
   primary?: boolean
+  ccGrant?: string
   needsSync?: boolean
   checked: number
   issue: string
@@ -102,6 +103,30 @@ async function act(p: Person, op: Operation | 'role') {
   }
   await search(page.value, applied.value, feedback)
 }
+async function toggleCopy(p: Person, event: Event) {
+  const box = event.target as HTMLInputElement
+  const enabled = box.checked
+  box.checked = !!p.ccGrant
+  if (state.busy || loading.value || p.ccGrant === undefined) return
+  state.busy = true
+  error.value = notice.value = ''
+  try {
+    const result = await api<{ grant: string; message: string }>('hr/people', {
+      id: p.id,
+      rev: p.rev,
+      operation: 'copy',
+      enabled: Number(enabled),
+      grant: p.ccGrant,
+      scope: 'hr',
+    })
+    p.ccGrant = result.grant
+    notice.value = p.name + ' · ' + result.message
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    state.busy = false
+  }
+}
 onMounted(() => search())
 </script>
 <template>
@@ -158,6 +183,9 @@ onMounted(() => search())
         <button class="soft" :disabled="loading || state.busy">查询</button>
       </div>
       <small>只显示登录过的人员。同名时，请核对「我的用车」里的用车号。</small>
+      <small v-if="list.some((p) => p.ccGrant !== undefined)" class="copy-info">
+        勾选后自动保存。公司车、自用车和其它申请审批通过时，选中的人员会收到钉钉通知。不会改变角色或审批人。
+      </small>
       <p v-if="notice" role="status">{{ notice }}</p>
       <div v-if="loading" role="status">正在加载…</div>
       <div v-else-if="!list.length && !error" class="empty">没有匹配的人员</div>
@@ -180,6 +208,16 @@ onMounted(() => search())
           <small>部门 {{ p.department }} · 用车号 {{ p.id.slice(0, 8) }}</small>
           <small>{{ p.approval }} · {{ stamp(p.checked) }} 核验</small>
           <p v-if="p.issue" class="warn">{{ p.issue }}</p>
+          <label v-if="p.active && p.ccGrant !== undefined" class="copy-option">
+            <input
+              type="checkbox"
+              :checked="!!p.ccGrant"
+              :disabled="state.busy || (p.needsSync && !p.ccGrant)"
+              :aria-label="p.name + ' 审批通过抄送'"
+              @change="toggleCopy(p, $event)"
+            />
+            审批通过抄送
+          </label>
           <div class="controls" v-if="p.active">
             <button type="button" class="text" :disabled="state.busy" @click="act(p, 'sync')">
               同步
@@ -310,5 +348,25 @@ onMounted(() => search())
 }
 .controls button {
   min-height: 36px;
+}
+.copy-info {
+  display: block;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.copy-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  min-height: 36px;
+  cursor: pointer;
+}
+.copy-option input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--blue);
 }
 </style>

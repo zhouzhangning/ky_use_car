@@ -46,3 +46,24 @@ CREATE TABLE IF NOT EXISTS offline_loans(
   released TEXT
 );
 CREATE INDEX IF NOT EXISTS loan_end106 ON offline_loans(end,car);
+
+-- Approval copies never change directory roles or sessions. Each opt-in has a fresh grant.
+CREATE TABLE IF NOT EXISTS approval_cc(
+  uid TEXT PRIMARY KEY REFERENCES directory(uid),
+  grant_id TEXT NOT NULL UNIQUE
+);
+CREATE TRIGGER IF NOT EXISTS cc_revoke107 AFTER UPDATE OF active,department ON directory
+WHEN NEW.active=0 OR OLD.department IS NOT NEW.department
+BEGIN
+  DELETE FROM approval_cc WHERE uid=OLD.uid;
+END;
+-- The unique OA receipt is written once in the approval transaction, even for immediate filings.
+CREATE TRIGGER IF NOT EXISTS cc_approved107 AFTER INSERT ON oa_receipts
+WHEN NEW.reviewer IS NOT NULL AND EXISTS(
+  SELECT 1 FROM trip_oa WHERE trip=NEW.trip AND status='approved'
+)
+BEGIN
+  INSERT OR IGNORE INTO notices(key,trip,uid,phase,rev,status,due,created)
+  SELECT 'cc:'||NEW.trip||':'||a.uid||':'||a.grant_id,NEW.trip,a.uid,'approvalcc',d.rev,'pending',0,NEW.checked
+    FROM approval_cc a JOIN directory d ON d.uid=a.uid WHERE d.active=1;
+END;

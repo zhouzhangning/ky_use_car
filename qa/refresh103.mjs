@@ -9,7 +9,7 @@ export async function run({ db, login, apply, ready }) {
   const afterLogin = Date.now()
   const uid = staff.user.id
   const history = () => staff.call('mine/history')
-  assert.equal((await ready()).version, 'cloud-10.6.4')
+  assert.equal((await ready()).version, 'cloud-10.7')
   await staff.call('hr/review', undefined, 403)
   await admin.call('hr/review?scope=personal', undefined, 403)
   const review = await admin.call('hr/review')

@@ -85,18 +85,21 @@ export async function requireDuty(env) {
 }
 // The audit record and the change share a transaction. A stale target or a revoked
 // operator makes actor NULL and aborts the whole batch, including the session trigger.
-function audit(db, uid, rev, detail, operator) {
+function audit(db, uid, rev, detail, operator, ccGrant) {
   const actor = operator
     ? '(SELECT display_name FROM directory WHERE uid=? AND active=1 AND hr=1 AND rev=?)'
     : "'系统'"
   return stmt(
     db,
     `INSERT INTO events(happened,actor,action,detail,uid,token,fingerprint,result)
-    VALUES(?,(SELECT ${actor} FROM directory WHERE uid=? AND rev=?),'member',?,?,?,?,?)`,
+    VALUES(?,(SELECT ${actor} FROM directory WHERE uid=? AND rev=?
+      ${ccGrant === undefined ? '' : "AND active=1 AND coalesce((SELECT grant_id FROM approval_cc WHERE uid=directory.uid),'')=?"}
+    ),'member',?,?,?,?,?)`,
     nowChina(),
     ...(operator ? [operator.id, operator.rev] : []),
     uid,
     rev,
+    ...(ccGrant === undefined ? [] : [ccGrant]),
     detail,
     operator?.id || 'system',
     random(16),
@@ -377,6 +380,48 @@ export async function manage(env, user, c) {
   check(typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) && Number.isSafeInteger(rev))
   const m = await byUid(env, id)
   check(m && m.rev === rev, '人员状态已变化，请刷新后再操作。', 409)
+  if (op === 'copy') {
+    check(
+      !directApproval(env) &&
+        m.active &&
+        (c.enabled === 0 || c.enabled === 1) &&
+        typeof c.grant === 'string' &&
+        (c.enabled ? c.grant === '' : /^[a-f0-9]{32}$/.test(c.grant)),
+      '请刷新抄送设置后再操作。'
+    )
+    if (c.enabled) {
+      const verified = await refresh(env, m, user)
+      check(!verified.changed && !verified.issue, '成员信息已变化，请刷新后再选择。', 409)
+    }
+    const db = env.DB
+    const grant = c.enabled ? random(16) : ''
+    try {
+      await db.batch([
+        audit(
+          db,
+          id,
+          rev,
+          (c.enabled ? '开启' : '关闭') + '审批通过抄送 · ' + m.display_name,
+          user,
+          c.grant
+        ),
+        c.enabled
+          ? stmt(db, 'INSERT INTO approval_cc(uid,grant_id) VALUES(?,?)', id, grant)
+          : stmt(db, 'DELETE FROM approval_cc WHERE uid=? AND grant_id=?', id, c.grant),
+      ])
+    } catch (e) {
+      const current = await byUid(env, user.id)
+      check(current?.rev === user.rev, '操作权限已变化，请重新登录。', 403)
+      const prior = await row(db, 'SELECT grant_id FROM approval_cc WHERE uid=?', id)
+      check(
+        (prior?.grant_id || '') === c.grant && (await byUid(env, id))?.rev === rev,
+        '人员或抄送设置已变化，请重新查询。',
+        409
+      )
+      throw e
+    }
+    return { grant, message: c.enabled ? '已开启审批通过抄送' : '已取消审批通过抄送' }
+  }
   check(['grant', 'promote', 'revoke', 'disable', 'restore', 'sync'].includes(op))
   check((op === 'restore') === !m.active, '当前状态不允许操作。', 409)
   if (op !== 'sync') {
@@ -418,9 +463,10 @@ export async function members(env, user, q) {
   const roster = eligibleDirectory(env)
   const { results } = await stmt(
     env.DB,
-    `SELECT page.*,live.uid AS eligible FROM (${fields}
+    `SELECT page.*,live.uid AS eligible,cc.grant_id FROM (${fields}
       WHERE (instr(d.display_name,?1)>0 OR CAST(d.department AS TEXT)=?1 OR substr(d.uid,1,8)=lower(?1))
-    ORDER BY (s.issue<>'' AND d.active=1) DESC,d.hr DESC,d.active DESC,d.display_name,d.uid LIMIT 21 OFFSET ?2) page LEFT JOIN (${roster.sql}) live ON page.uid=live.uid`,
+    ORDER BY (s.issue<>'' AND d.active=1) DESC,d.hr DESC,d.active DESC,d.display_name,d.uid LIMIT 21 OFFSET ?2) page
+    LEFT JOIN (${roster.sql}) live ON page.uid=live.uid LEFT JOIN approval_cc cc ON cc.uid=page.uid`,
     term,
     (page - 1) * 20,
     ...roster.params
@@ -437,6 +483,7 @@ export async function members(env, user, q) {
       hr: !!m.eligible && !!m.hr,
       admin: !!m.eligible && !!m.hr && !!(m.managed || m.delegated),
       primary: env.TEAM_ACCESS.admins.includes(m.ding),
+      ...(!directApproval(env) && m.active ? { ccGrant: m.grant_id || '' } : {}),
       needsSync: !!m.active && !m.eligible,
       checked: m.checked,
       issue: m.active && !m.eligible ? '部署权限已变更，请同步人员信息。' : issues[m.issue] || '',

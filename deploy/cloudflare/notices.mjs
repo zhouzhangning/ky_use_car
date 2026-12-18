@@ -1,5 +1,13 @@
 import { nowChina, row, stmt } from './common.mjs'
-import { team, settings, dingId, memberMatches, eligibleDirectory } from './identity.mjs'
+import {
+  team,
+  automatic,
+  directApproval,
+  settings,
+  dingId,
+  memberMatches,
+  eligibleDirectory,
+} from './identity.mjs'
 import { schedule } from './schedule.mjs'
 import { dutyEnabled, dutyNotice, isDuty } from './dispatch-notices.mjs'
 import { access } from './approval.mjs'
@@ -7,6 +15,21 @@ export const enabled = (env) =>
   env.WORK_NOTICES === 'on' && Number.isSafeInteger(settings(env).agentId) && settings(env).agentId > 0
 
 async function recipient(env, n) {
+  if (n.phase === 'approvalcc') {
+    if (!automatic(env) || directApproval(env)) return null
+    const roster = eligibleDirectory(env)
+    return row(
+      env.DB,
+      `SELECT d.ding,cc.grant_id,t.id,t.person,t.method,t.purpose,t.start,t.end
+      FROM (${roster.sql}) d JOIN approval_cc cc ON cc.uid=d.uid
+      JOIN trips t ON t.id=? JOIN trip_oa a ON a.trip=t.id AND a.status='approved'
+      WHERE d.uid=? AND 'cc:'||t.id||':'||d.uid||':'||cc.grant_id=?`,
+      ...roster.params,
+      n.trip,
+      n.uid,
+      n.key
+    )
+  }
   if (!team(env)) return n.uid === 'scan-owner' && !isDuty(n.phase) ? { ding: env.OA_OWNER } : null
   if (isDuty(n.phase)) {
     if (!dutyEnabled(env)) return null
@@ -201,10 +224,50 @@ async function update(db, n, status, code = null, task = n.task) {
     n.rev
   ).run()
 }
+async function sendCopy(env, n, target) {
+  const db = env.DB
+  try {
+    await access(env)
+  } catch {
+    return update(db, n, 'failed', 'token')
+  }
+  // Dispatch may advance the trip revision before the next tick. Only the verified
+  // approval and the very same active grant authorize this copy.
+  const lease = await row(
+    db,
+    `UPDATE notices SET status='sending',due=?
+    WHERE key=? AND status='pending' AND phase='approvalcc'
+    AND EXISTS(SELECT 1 FROM approval_cc cc JOIN directory d ON d.uid=cc.uid
+      WHERE cc.uid=notices.uid AND cc.grant_id=? AND d.ding=? AND d.active=1)
+    AND EXISTS(SELECT 1 FROM trips t JOIN trip_oa a ON a.trip=t.id
+      WHERE t.id=notices.trip AND a.status='approved' AND t.state NOT IN ('cancelled','declined'))
+    RETURNING key`,
+    Date.now() + 120000,
+    n.key,
+    target.grant_id,
+    target.ding
+  )
+  if (!lease) return update(db, n, 'skipped')
+  const method =
+    target.method === 'private'
+      ? target.purpose.split(' · ', 1)[0]
+      : target.method === 'company'
+        ? '公司车'
+        : '其它'
+  const content = [
+    '【用车预约】审批已通过 · 抄送',
+    target.person + ' · ' + method,
+    target.start.replace('T', ' ') + ' 至 ' + target.end.replace('T', ' '),
+    '申请单号 YC' + String(target.id).padStart(5, '0'),
+    '仅供知悉，无需审批。',
+  ].join('\n')
+  return sendClaimed(env, n, target.ding, content)
+}
 async function processOne(env, n, now) {
   const db = env.DB
   if (n.phase === 'test' && (team(env) || n.uid !== 'scan-owner' || n.key !== 'zz-test-v4')) return
   const target = await recipient(env, n)
+  if (!target && n.phase === 'approvalcc') return update(db, n, 'skipped')
   const user = target?.ding
   if (!dingId(user)) return update(db, n, 'failed', 'identity')
   if (n.status === 'accepted') {
@@ -226,6 +289,7 @@ async function processOne(env, n, now) {
     }
     return update(db, n, n.created < shift(now, -10) ? 'unconfirmed' : 'accepted', 'no_result')
   }
+  if (n.phase === 'approvalcc') return sendCopy(env, n, target)
   const t =
     n.phase === 'hrissue'
       ? await row(
@@ -274,6 +338,10 @@ async function processOne(env, n, now) {
   )
   // A competing sender or updated trip owns the row now. Re-evaluate any still-pending message next tick.
   if (!lease) return
+  return sendClaimed(env, n, user, content)
+}
+async function sendClaimed(env, n, user, content) {
+  const db = env.DB
   n.status = 'sending'
   try {
     const r = await ding(env, 'asyncsend_v2', {
@@ -290,12 +358,17 @@ async function processOne(env, n, now) {
 const shift = (now, minutes) =>
   new Date(Date.parse(now + 'Z') + minutes * 60000).toISOString().slice(0, 16)
 export async function notify(env, now = nowChina()) {
-  if (!enabled(env)) return
+  const regular = enabled(env)
+  const copies = automatic(env) && !directApproval(env)
+  if (!regular && !copies) return
   const db = env.DB
+  const filter = regular ? (copies ? '' : " AND phase<>'approvalcc'") : " AND phase='approvalcc'"
   await db.batch([
-    stmt(
-      db,
-      `INSERT INTO notices(key,trip,uid,phase,rev,status,due,created)
+    ...(regular
+      ? [
+          stmt(
+            db,
+            `INSERT INTO notices(key,trip,uid,phase,rev,status,due,created)
       SELECT 'return:'||id||':'||deadline||':'||phase,id,uid,phase,rev,'pending',0,?1
       FROM (SELECT t.id,t.uid,t.deadline,t.rev,
         CASE WHEN t.barrier IS NOT NULL THEN 'blocked' WHEN t.deadline>?1 THEN 'soon'
@@ -316,21 +389,23 @@ export async function notify(env, now = nowChina()) {
       WHERE 1
       ON CONFLICT(key) DO UPDATE SET rev=excluded.rev,status='pending',due=0,created=excluded.created
       WHERE notices.status IN ('pending','skipped') AND notices.rev<>excluded.rev`,
-      now,
-      shift(now, -15)
-    ),
+            now,
+            shift(now, -15)
+          ),
+        ]
+      : []),
     ...(dutyEnabled(env)
       ? [dutyNotice(env, null, 'hroverdue', now), dutyNotice(env, null, 'hrblocked', now)]
       : []),
     stmt(
       db,
-      "UPDATE notices SET status='unconfirmed',code='timeout' WHERE status='sending' AND due<?",
+      "UPDATE notices SET status='unconfirmed',code='timeout' WHERE status='sending' AND due<?" + filter,
       Date.now()
     ),
   ])
   const { results } = await stmt(
     db,
-    "SELECT * FROM notices WHERE status IN ('pending','accepted') AND due<=? ORDER BY due,CASE WHEN phase IN ('paused','swap','ready','hrissue','hrblocked','hrmissed','blocked','hroverdue','overdue') THEN 0 ELSE 1 END,created,key LIMIT 4",
+    `SELECT * FROM notices WHERE status IN ('pending','accepted') AND due<=? ${filter} ORDER BY due,CASE WHEN phase IN ('approvalcc','paused','swap','ready','hrissue','hrblocked','hrmissed','blocked','hroverdue','overdue') THEN 0 ELSE 1 END,created,key LIMIT 4`,
     Date.now()
   ).all()
   for (const n of results) await processOne(env, n, now)

@@ -195,6 +195,7 @@ async function handle(id: number, operation: string) {
       </article>
       <p v-for="(w, i) in data.warnings" :key="i" class="warn">
         {{ w.trip ? num(w.trip) : w.phase === 'hrissue' ? '异常上报' : '测试消息' }} ·
+        {{ w.phase === 'approvalcc' ? '审批抄送' : '' }}
         {{ full(w.created) }} 通知{{
           w.code === 'identity'
             ? '未发送，请核对收件人绑定与权限。'

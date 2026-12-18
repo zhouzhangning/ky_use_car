@@ -81,6 +81,7 @@ const mock = {
     return code
   },
   sent: [],
+  messages: [],
   failure: '',
   async beforePoll() {},
   reviewer: (id) => {
@@ -140,6 +141,7 @@ global.fetch = async (url, init) => {
       })
     }
     case '/topapi/message/corpconversation/asyncsend_v2':
+      mock.messages.push(req)
       mock.sent.push(req.userid_list)
       return Response.json({ errcode: 0, task_id: mock.sent.length })
     case '/topapi/message/corpconversation/getsendresult':
@@ -162,7 +164,7 @@ global.fetch = async (url, init) => {
           ...receipts.get(id),
           processInstanceId: id,
           status: 'COMPLETED',
-          result: 'agree',
+          result: mock.decision || 'agree',
           businessId: '12345678',
           operationRecords: [{ type: 'EXECUTE_TASK_NORMAL', userId: approver, result: 'agree' }],
         },
@@ -270,6 +272,10 @@ async function run() {
   }
   await script(config.sql)
   assert.equal((await ready()).bootstrap, true)
+  if (process.argv.includes('--copies')) {
+    const suite = await import('./copies107.mjs')
+    return suite.run({ env, db, login, mock, receipts, patches, lookup })
+  }
   if (process.argv.includes('--loans')) {
     const suite = await import('./loans106.mjs')
     return suite.run({ env, db, worker, login, site, mock, receipts, patches })

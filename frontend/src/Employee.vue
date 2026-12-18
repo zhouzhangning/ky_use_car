@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { requestId } from './mobile'
+import { privatePlate } from '../../shared/privatePlate.mjs'
 import { computed, watch, ref } from 'vue'
 import { application, chooseDuration, chooseStart, timeCaption, timeProblem } from './bookingTime'
 import { b, cfg, state, navigate, draft, focus, show, submit, fail, refresh } from './store'
@@ -42,6 +43,9 @@ const retro = computed(() => b.approvalRequired && !draft.value.immediate && dra
 const returned = computed(() => retro.value && draft.value.end <= b.now)
 const methods = { company: '申请公司车', private: '自用车', other: '其它' }
 const company = computed(() => draft.value.method === 'company')
+const needsPlate = computed(
+  () => b.approvalRequired && cfg.value?.ding?.automatic && draft.value.method === 'private'
+)
 const limit = computed(() => (b.approvalRequired ? 280 : 300))
 const purpose = computed(() => draft.value.purpose.trim())
 const noCar = computed(
@@ -68,6 +72,7 @@ function payload() {
     delete values.purpose
     values.method = d.method || 'company'
     values.remark = purpose.value
+    if (needsPlate.value) values.privatePlate = privatePlate(d.privatePlate)
   }
   return values
 }
@@ -126,6 +131,10 @@ watch(
 async function apply() {
   const d = draft.value
   if (state.busy || problem.value || reached.value || b.user.needsReviewer) return
+  if (needsPlate.value && !privatePlate(d.privatePlate)) {
+    formError.value = '请填写完整的自用车车牌号，例如浙A12345。'
+    return
+  }
   if (purpose.value.length > limit.value) {
     formError.value = '备注过长，请缩短到 ' + limit.value + ' 字以内。'
     return
@@ -354,6 +363,22 @@ async function apply() {
           <button class="text" type="button" @click="state.calendar = true">查看空档</button>
         </p>
         <p v-if="reached" class="warn">已达提前占位上限，出发、取消或驳回后释放。</p>
+      </template>
+      <template v-if="needsPlate">
+        <div class="row remark-head">
+          <label for="private-plate">车牌号（必填）</label>
+          <small>随申请提交钉钉审批</small>
+        </div>
+        <input
+          id="private-plate"
+          name="privatePlate"
+          v-model="draft.privatePlate"
+          placeholder="例如浙A12345"
+          maxlength="24"
+          required
+          autocomplete="off"
+          autocapitalize="characters"
+        />
       </template>
       <div class="row" :class="b.approvalRequired ? 'remark-head' : 'field-head'">
         <label v-if="b.approvalRequired" for="why">

@@ -48,6 +48,7 @@ try {
       rev: 1,
       needsReviewer: role === 'staff',
     }
+    const applications = []
     const errors = [],
       actions = []
     const people = ['王晓明', '赵明', '周小妍', '测试员工名字很长用于检查移动端换行后的按钮位置'].map(
@@ -55,6 +56,7 @@ try {
         id: i ? String(i).repeat(32) : user.id,
         name,
         active: true,
+        ccGrant: '',
         rev: 1,
         hr: i < 2,
         admin: !i,
@@ -90,12 +92,25 @@ try {
       }
       if (p === '/api/v1/hr/review') return send({ jobs: [], exceptions: [], warnings: [] })
       if (p === '/api/v1/reminders') return send([])
+      if (p === '/api/v1/commands') {
+        applications.push(route.request().postDataJSON())
+        return send({ id: 1 })
+      }
       if (p === '/api/v1/hr/people') {
         if (!user.admin) errors.push('unauthorized call')
         if (route.request().method() === 'POST') {
           const { id, rev, operation, scope } = route.request().postDataJSON()
           const m = people.find((x) => x.id === id)
           if (m.rev !== rev || scope !== 'hr' || id !== people[2].id) errors.push('incorrect target')
+          if (operation === 'copy') {
+            const { enabled, grant } = route.request().postDataJSON()
+            if (grant !== m.ccGrant || ![0, 1].includes(enabled)) errors.push('incorrect copy state')
+            m.ccGrant = enabled ? 'a'.repeat(32) : ''
+            return send({
+              grant: m.ccGrant,
+              message: enabled ? '已开启审批通过抄送' : '已取消审批通过抄送',
+            })
+          }
           if (operation !== 'sync') m.rev++
           if (['grant', 'revoke', 'promote'].includes(operation)) {
             m.hr = operation !== 'revoke'
@@ -149,9 +164,18 @@ try {
           await page.screenshot({
             path: resolve(process.env.PEOPLE_SCREENSHOTS, 'people-' + width + '.png'),
           })
-        await dialog.locator('input').fill('26')
+        const copy = dialog.getByRole('checkbox', { name: '周小妍 审批通过抄送' })
+        assert.equal(await copy.isChecked(), false)
+        await copy.click()
+        await dialog.getByText('周小妍 · 已开启审批通过抄送').waitFor()
+        assert.equal(await copy.isChecked(), true)
+        await dialog.getByRole('searchbox').fill('26')
         await button('查询').click()
         await dialog.getByText('赵明', { exact: true }).waitFor({ state: 'detached' })
+        assert.equal(await copy.isChecked(), true)
+        await copy.click()
+        await dialog.getByText('周小妍 · 已取消审批通过抄送').waitFor()
+        assert.equal(await copy.isChecked(), false)
         await button('改角色').click()
         assert.ok(await button('保存角色').isDisabled())
         assert.equal(await dialog.getByRole('radio').count(), role === 'admin' ? 3 : 2)
@@ -196,6 +220,26 @@ try {
       await button('个人用车').click()
       await button('HR 管理').waitFor()
       assert.equal(await button('管理人员').count(), 0)
+      await button('自用车').click()
+      const plate = page.locator('#private-plate')
+      const sendApply = page.locator('#request button.primary')
+      await fit()
+      await sendApply.click()
+      assert.equal(await plate.evaluate((input) => input.validity.valueMissing), true)
+      await plate.fill('   ')
+      await sendApply.click()
+      await page.getByText(/请填写完整的自用车车牌号/).waitFor()
+      assert.equal(applications.length, 0)
+      await plate.fill(' 浙a12345 ')
+      await button('其它').click()
+      assert.equal(await plate.count(), 0)
+      await button('申请公司车').click()
+      assert.equal(await plate.count(), 0)
+      if (role === 'admin') await button('自用车').click()
+      await sendApply.click()
+      await page.locator('.mine-grid').waitFor()
+      assert.equal(applications.length, 1)
+      assert.equal(applications[0].privatePlate, role === 'admin' ? '浙A12345' : undefined)
     } else {
       await page.getByText(/尚未匹配审批人/).waitFor()
       assert.ok(await page.locator('#request button.primary').isDisabled())

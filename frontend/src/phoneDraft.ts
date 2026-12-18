@@ -6,6 +6,7 @@ export type Draft = BookingTime & {
   purpose: string
   other?: boolean
   method?: 'company' | 'private' | 'other'
+  privatePlate?: string
   token: string
 }
 const key = 'fleet-phone-application'
@@ -33,6 +34,8 @@ export function takeDraft(uid = 'scan-owner'): Draft | undefined {
       typeof d.purpose === 'string' &&
       d.purpose.length <= 300 &&
       (d.method == null || ['company', 'private', 'other'].includes(d.method)) &&
+      (d.privatePlate === undefined ||
+        (typeof d.privatePlate === 'string' && d.privatePlate.length <= 24)) &&
       (d.other === undefined || typeof d.other === 'boolean') &&
       typeof d.immediate === 'boolean' &&
       (d.minutes === null || (Number.isInteger(d.minutes) && d.minutes > 0 && d.minutes <= 1440)) &&

@@ -223,13 +223,13 @@ export default {
     try {
       // Invalidate departed recipients before the notification job checks its queue.
       if (automatic(env)) await run('directory', () => syncMembers(env))
-      await Promise.all([
-        run('oa', async () => {
-          await syncApprovals(env, true)
-          await verifyApproval(env)
-        }),
-        run('notice', () => notify(env)),
-      ])
+      const approvals = run('oa', async () => {
+        await syncApprovals(env, true)
+        await verifyApproval(env)
+      })
+      // Pick up newly approved copies on this same tick, including immediate filings.
+      if (automatic(env) && !directApproval(env)) await approvals
+      await Promise.all([approvals, run('notice', () => notify(env))])
     } finally {
       // Finish the independent check even when the first business DB write throws.
       await checking
@@ -280,7 +280,8 @@ export default {
           `SELECT 1 ok
           WHERE NOT EXISTS(SELECT s.delegated FROM directory d LEFT JOIN member_sync s ON s.uid=d.uid WHERE s.uid IS NULL)
           AND (SELECT count(*) FROM sqlite_master WHERE name IN
-            ('member_identity10','workbench_web105','workbench_link105','workbench_lock105','workbench_unique105','offline_loans','loan_end106'))=7`
+            ('member_identity10','workbench_web105','workbench_link105','workbench_lock105','workbench_unique105','offline_loans','loan_end106',
+             'approval_cc','cc_revoke107','cc_approved107'))=10`
         ).catch(() => null))
       const directoryReady = auto
         ? !!intake && !!(await available(env).catch(() => null))
@@ -294,7 +295,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.6.4' : 'cloud-10.1',
+            version: auto ? 'cloud-10.7' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,
