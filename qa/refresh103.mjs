@@ -9,7 +9,12 @@ export async function run({ db, login, apply, ready }) {
   const afterLogin = Date.now()
   const uid = staff.user.id
   const history = () => staff.call('mine/history')
-  assert.equal((await ready()).version, 'cloud-10.6.3')
+  assert.equal((await ready()).version, 'cloud-10.6.4')
+  await staff.call('hr/review', undefined, 403)
+  await admin.call('hr/review?scope=personal', undefined, 403)
+  const review = await admin.call('hr/review')
+  assert.match(review.checkedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d$/)
+  assert.deepEqual(review.exceptions, [])
   assert.deepEqual(await history(), { owner: uid, trips: [] })
   const { id } = await apply(staff)
   await stmt(

@@ -32,7 +32,7 @@ async function recipient(env, n) {
     n.uid
   )
 }
-async function ding(env, method, body) {
+export async function ding(env, method, body) {
   const token = await access(env)
   const url =
     'https://oapi.dingtalk.com/topapi/message/corpconversation/' +

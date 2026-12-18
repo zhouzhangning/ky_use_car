@@ -14,6 +14,7 @@ const suites = [
   ['team10', '--release'],
   ['team10', '--refresh'],
   ['refresh103-ui'],
+  ['availability1064'],
   ['perf104-ui'],
   ['team10', '--login'],
   ['team10', '--workbench'],

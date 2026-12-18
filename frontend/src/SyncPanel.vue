@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { api } from './api'
 import Modal from './Modal.vue'
 import { b, load, show, state } from './store'
@@ -18,6 +18,7 @@ type Exception = {
   end: string
 }
 type Review = {
+  checkedAt?: string
   exceptions: Exception[]
   jobs: { name: string; checked: string; result: string }[]
   duty?: boolean
@@ -26,6 +27,33 @@ type Review = {
 const data = ref<Review>(),
   error = ref(''),
   busy = ref(false)
+const details = ref<HTMLElement>()
+const jobName = (name: string) =>
+  ({ oa: '审批同步', directory: '成员同步', availability: '入口监测', notice: '工作通知' })[name] ||
+  '同步'
+function attention(job: Review['jobs'][number]) {
+  const now = data.value?.checkedAt || b.now
+  const age = Date.parse(now + 'Z') - Date.parse(job.checked + 'Z')
+  if (age > (data.value?.checkedAt ? 300000 : 180000)) return '未按时更新'
+  if (job.name === 'availability') {
+    if (job.result === 'delivery') return '钉钉预警未确认送达'
+    if (job.result === 'error') return '用车入口异常'
+    if (job.result === 'checking') return ''
+  }
+  return job.result === 'ok' ? '' : '待核查'
+}
+const alertText = computed(() => {
+  const review = data.value
+  if (!review?.checkedAt) return ''
+  const messages = []
+  if (review.exceptions.length) messages.push('有审批单需核对，请先查钉钉原单，勿重复提交')
+  for (const job of review.jobs) {
+    const issue = attention(job)
+    if (issue) messages.push(jobName(job.name) + ' · ' + issue)
+  }
+  if (review.warnings.length) messages.push('有工作通知发送异常')
+  return messages.join('。')
+})
 const closing = ref<Exception>()
 const reason = ref(''),
   verified = ref(false)
@@ -105,7 +133,13 @@ async function handle(id: number, operation: string) {
 }
 </script>
 <template>
-  <section class="panel">
+  <Teleport defer to="#dispatch-sync-alert">
+    <div v-if="alertText" class="warn" role="alert">
+      {{ alertText }}
+      <button @click="details?.scrollIntoView({ block: 'center' })">查看明细</button>
+    </div>
+  </Teleport>
+  <section class="panel" ref="details">
     <div class="section">
       <h2>审批与通知</h2>
       <button class="text" :disabled="busy" @click="refresh">核查</button>
@@ -115,13 +149,8 @@ async function handle(id: number, operation: string) {
       <small v-if="data.duty">HR 待办通知已开启</small>
       <small v-if="!data.jobs.length">等待首次定时同步</small>
       <div v-for="j in data.jobs" :key="j.name" class="row sync-line">
-        <small>{{ j.name === 'oa' ? '审批同步' : '工作通知' }} · {{ full(j.checked) }}</small>
-        <span
-          class="badge amber"
-          v-if="j.result !== 'ok' || Date.parse(b.now + 'Z') - Date.parse(j.checked + 'Z') > 180000"
-        >
-          待核查
-        </span>
+        <small>{{ jobName(j.name) }} · {{ full(j.checked) }}</small>
+        <span class="badge amber" v-if="attention(j)">{{ attention(j) }}</span>
       </div>
       <article v-for="t in data.exceptions" :key="t.id" class="task">
         <div class="row">

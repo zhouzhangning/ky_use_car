@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { dingId, settings, validTenant } from '../cloudflare/identity.mjs'
 import { hash } from '../cloudflare/common.mjs'
+import { scope } from '../cloudflare/availability.mjs'
 const here = import.meta.dirname
 function requireValid(ok, message) {
   if (!ok) throw new Error(message)
@@ -11,6 +12,29 @@ function requireValid(ok, message) {
 const quote = (s) => "'" + s.replaceAll("'", "''") + "'"
 const named = (s) => typeof s === 'string' && /^[a-z][a-z0-9-]{1,48}[a-z0-9]$/.test(s)
 const unique = (xs) => new Set(xs).size === xs.length
+// Explicit opt-in after verifying both configured recipients. Never called by initial setup.
+export async function withAvailability(worker) {
+  const v = worker.vars
+  requireValid(
+    validTenant(v) &&
+      v.APPROVAL_MODE === 'oa' &&
+      v.TEAM_ACCESS?.admins.length === 2 &&
+      Number.isSafeInteger(v.AGENT_ID) &&
+      v.AGENT_ID > 0 &&
+      !v.ALERT_SCOPE &&
+      !worker.durable_objects &&
+      !worker.migrations &&
+      !worker.exports &&
+      worker.triggers?.crons?.includes('* * * * *'),
+    '请先核对公司版、原有定时任务和两位固定管理员，仅可首次配置。'
+  )
+  return {
+    ...worker,
+    vars: { ...v, ALERT_SCOPE: await scope(v) },
+    durable_objects: { bindings: [{ name: 'AVAILABILITY', class_name: 'Availability' }] },
+    migrations: [{ tag: 'availability-v1', new_sqlite_classes: ['Availability'] }],
+  }
+}
 export async function prepare(input) {
   const base = JSON.parse(await readFile(resolve(here, '../cloudflare/wrangler.jsonc'), 'utf8'))
   const source = base.d1_databases[0]

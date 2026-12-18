@@ -1,4 +1,6 @@
 import { enabled, notify } from './notices.mjs'
+import { monitor } from './availability.mjs'
+export { Availability } from './availability.mjs'
 import { dutyEnabled } from './dispatch-notices.mjs'
 import { automatic, displayNames, directApproval, identity, team, validTenant } from './identity.mjs'
 import {
@@ -125,7 +127,12 @@ async function business(req, url, user, env, ctx) {
   if (route === 'hr/review') {
     const [exceptions, jobs, warnings] = await Promise.all([
       listExceptions(db),
-      stmt(db, "SELECT name,checked,result FROM jobs4 WHERE name IN ('notice','oa')").all(),
+      stmt(
+        db,
+        automatic(env)
+          ? "SELECT name,checked,result FROM jobs4 WHERE name IN ('notice','oa','directory','availability')"
+          : "SELECT name,checked,result FROM jobs4 WHERE name IN ('notice','oa')"
+      ).all(),
       stmt(
         db,
         "SELECT trip,phase,status,created,code FROM notices WHERE status IN ('failed','unconfirmed') ORDER BY created DESC LIMIT 10"
@@ -133,6 +140,7 @@ async function business(req, url, user, env, ctx) {
     ])
     return Response.json({
       exceptions: displayNames(user, exceptions),
+      ...(automatic(env) ? { checkedAt: now } : {}),
       jobs: jobs.results,
       warnings: warnings.results,
       notifications: enabled(env),
@@ -197,8 +205,12 @@ function protect(response, asset = '') {
 const error = (status, message) => protect(Response.json({ error: message }, { status }))
 
 export default {
-  async scheduled(_event, env) {
+  async scheduled(event, env) {
     if (!validTenant(env)) return
+    const checking =
+      automatic(env) && env.AVAILABILITY && Math.floor(event.scheduledTime / 60000) % 2 === 0
+        ? monitor(env).catch(() => {})
+        : undefined
     const run = async (name, task) => {
       let result = 'ok'
       try {
@@ -208,15 +220,20 @@ export default {
       }
       await stmt(env.DB, 'INSERT OR REPLACE INTO jobs4 VALUES(?,?,?)', name, nowChina(), result).run()
     }
-    // Invalidate departed recipients before the notification job checks its queue.
-    if (automatic(env)) await run('directory', () => syncMembers(env))
-    await Promise.all([
-      run('oa', async () => {
-        await syncApprovals(env, true)
-        await verifyApproval(env)
-      }),
-      run('notice', () => notify(env)),
-    ])
+    try {
+      // Invalidate departed recipients before the notification job checks its queue.
+      if (automatic(env)) await run('directory', () => syncMembers(env))
+      await Promise.all([
+        run('oa', async () => {
+          await syncApprovals(env, true)
+          await verifyApproval(env)
+        }),
+        run('notice', () => notify(env)),
+      ])
+    } finally {
+      // Finish the independent check even when the first business DB write throws.
+      await checking
+    }
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url)
@@ -277,7 +294,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.6.3' : 'cloud-10.1',
+            version: auto ? 'cloud-10.6.4' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,

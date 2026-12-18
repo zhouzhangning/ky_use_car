@@ -73,6 +73,7 @@ function setFilter(key: string) {
       </button>
     </div>
   </div>
+  <div id="dispatch-sync-alert"></div>
   <VehicleStrip />
   <p
     v-if="

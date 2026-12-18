@@ -50,6 +50,7 @@ try {
     page.setDefaultTimeout(15000)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
+    let review = { checkedAt: now, jobs: [], exceptions: [], warnings: [] }
     let boards = 0,
       histories = 0,
       checks = 0,
@@ -123,7 +124,7 @@ try {
       }
       if (p === '/api/v1/hr/review') {
         checks++
-        return send({ jobs: [], exceptions: [], warnings: [] })
+        return send(review)
       }
       errors.push(p)
       return route.abort()
@@ -166,6 +167,32 @@ try {
       await delay('30,60,300')
       assert.equal(boards, 4)
       assert.equal(checks, before + 1)
+      const banner = page.locator('#dispatch-sync-alert [role="alert"]')
+      assert.equal(await banner.count(), 0)
+      review.jobs = [
+        { name: 'directory', checked: '2026-12-16T09:54', result: 'ok' },
+        { name: 'availability', checked: now, result: 'delivery' },
+      ]
+      review.exceptions = [
+        { id: 15, person: '模拟', status: 'uncertain', end: now, message: '发起回执不明' },
+      ]
+      await btn('核查').click()
+      await banner.waitFor()
+      assert.match(await banner.innerText(), /原单.*成员同步.*未按时更新.*钉钉预警未确认送达/s)
+      await page.setViewportSize({ width: 320, height: 740 })
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      await btn('查看明细').click()
+      await page.getByText('发起回执不明', { exact: false }).waitFor()
+      await page.setViewportSize({ width: 1360, height: 760 })
+      review = {
+        checkedAt: now,
+        jobs: [{ name: 'oa', checked: now, result: 'ok' }],
+        exceptions: [],
+        warnings: [],
+      }
+      await btn('核查').click()
+      await banner.waitFor({ state: 'detached' })
+      console.log('PASS HR warnings, review link, mobile width and automatic clearing')
       await btn('个人用车').click()
       await delay('120,300')
       assert.equal(histories, 0)
