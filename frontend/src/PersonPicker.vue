@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { api, inDingTalk } from './api'
 import { message } from './format'
 import Modal from './Modal.vue'
 import type { PeoplePage, Person, Recipient } from './people'
 
-const props = defineProps<{ selected?: Recipient[] }>()
+const props = defineProps<{ paused: boolean; selected?: Recipient[] }>()
 const emit = defineEmits<{ back: []; pick: [person: Person] }>()
 const title = props.selected ? '添加抄送人' : '组织架构'
 const query = ref(''),
@@ -19,9 +19,31 @@ const people = ref<Person[]>([]),
   page = ref(1)
 const native = ref(false)
 let request: AbortController | undefined
-onUnmounted(() => {
+onBeforeUnmount(() => {
   request?.abort()
 })
+
+// A native callback can arrive before visibilitychange, or during login.
+// Wait for fresh credentials and abandon the lookup if this editor is closed.
+async function whenActive(signal: AbortSignal) {
+  await nextTick()
+  if (signal.aborted || !props.paused) return !signal.aborted
+  return new Promise<boolean>((resolve) => {
+    function finish() {
+      stop()
+      signal.removeEventListener('abort', finish)
+      resolve(!signal.aborted)
+    }
+    const stop = watch(
+      () => props.paused,
+      (paused) => {
+        if (!paused) finish()
+      },
+      { flush: 'post' }
+    )
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
 
 function blocked(p: Person) {
   if (!props.selected) return ''
@@ -76,13 +98,13 @@ async function openDing() {
   error.value = ''
   try {
     const bridge = await import('./dingPicker')
-    if (signal.aborted) return
+    if (!(await whenActive(signal))) return
     const ding = await bridge.selectContact(props.selected ? '选择一位抄送人' : '查找一位员工', signal)
-    if (signal.aborted || !ding) return
+    if (!ding || !(await whenActive(signal))) return
     const {
       people: [p],
     } = await api<PeoplePage>('hr/people/lookup', { scope: 'hr', ding })
-    if (signal.aborted) return
+    if (!(await whenActive(signal))) return
     const reason = blocked(p)
     if (reason) error.value = p.name + ' · ' + reason
     else {
@@ -96,13 +118,13 @@ async function openDing() {
         ? e.message
         : '钉钉选人暂不可用，请查询已登记人员。'
   } finally {
-    if (!signal.aborted) await localList()
+    if (await whenActive(signal)) await localList()
   }
 }
 onMounted(() => (inDingTalk ? openDing() : load()))
 </script>
 <template>
-  <Modal :title="title" @close="emit('back')" @submit="load()">
+  <Modal v-if="!paused" :title="title" @close="emit('back')" @submit="load()">
     <div class="lookup">
       <input
         type="search"

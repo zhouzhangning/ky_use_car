@@ -17,6 +17,7 @@ interface Entry {
   actor: string
   detail: string
 }
+defineProps<{ paused: boolean }>()
 const emit = defineEmits<{ back: []; count: [n: number] }>()
 const endpoint = 'hr/people/copies'
 const view = ref<'read' | 'edit' | 'review' | 'history' | 'discard' | 'add'>('read')
@@ -131,8 +132,8 @@ async function save() {
 onMounted(load)
 </script>
 <template>
-  <PersonPicker v-if="view === 'add'" :selected="draft" @pick="pick" @back="cancel" />
-  <Modal v-else :title="title" @close="cancel">
+  <PersonPicker v-if="view === 'add'" :paused="paused" :selected="draft" @pick="pick" @back="cancel" />
+  <Modal v-else-if="!paused" :title="title" @close="cancel">
     <p class="warn" v-if="error" role="alert">{{ error }}</p>
     <small v-if="busy" role="status">{{ state.busy ? '正在保存…' : '正在加载…' }}</small>
     <template v-if="view === 'read'">

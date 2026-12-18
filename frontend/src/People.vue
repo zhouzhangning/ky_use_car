@@ -7,6 +7,7 @@ import Modal from './Modal.vue'
 import PersonPicker from './PersonPicker.vue'
 import ApprovalCopies from './ApprovalCopies.vue'
 import type { Person, PeoplePage } from './people'
+defineProps<{ paused: boolean }>()
 defineEmits<{ close: [] }>()
 const sub = ref<'find' | 'copies'>()
 const copyCount = ref<number>()
@@ -110,14 +111,15 @@ function all() {
 onMounted(() => search())
 </script>
 <template>
-  <PersonPicker v-if="sub === 'find'" @back="sub = undefined" @pick="pick" />
+  <PersonPicker v-if="sub === 'find'" :paused="paused" @back="sub = undefined" @pick="pick" />
   <ApprovalCopies
     v-else-if="sub === 'copies' && canAssignAdmins && copyCount !== undefined"
+    :paused="paused"
     @back="sub = undefined"
     @count="copyCount = $event"
   />
   <Modal
-    v-else
+    v-else-if="!paused"
     :title="confirm?.op === 'role' ? '改角色' : '人员与权限'"
     :error="error"
     @close="$emit('close')"

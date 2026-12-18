@@ -19,6 +19,7 @@ import Reminders from './Reminders.vue'
 import Employee from './Employee.vue'
 import Dispatch from './Dispatch.vue'
 import Fleet from './Fleet.vue'
+import People from './People.vue'
 import Report from './Report.vue'
 import Actions from './Actions.vue'
 import SimulationInbox from './SimulationInbox.vue'
@@ -34,6 +35,31 @@ function retry() {
 const scanning = ref(false)
 const verifying = ref(false)
 const suspended = ref(false)
+const checking = computed(() => inDingTalk && (verifying.value || suspended.value))
+// DingTalk's native contact picker backgrounds the webview. Keep the editor
+// in memory, but remove its dialogs until the same administrator is verified.
+const peopleOwner = ref('')
+const activeAdmin = computed(() => {
+  const user = cfg.value?.user
+  if (
+    checking.value ||
+    reconnect.value ||
+    !state.ready ||
+    state.pendingTab ||
+    state.tab !== 'cars' ||
+    !user?.admin ||
+    !user.hr ||
+    !b.user?.admin ||
+    !b.user.hr ||
+    b.user.id !== user.id
+  )
+    return ''
+  const ding = cfg.value?.ding
+  return JSON.stringify([ding?.corpId, ding?.clientId, user.id, user.rev])
+})
+watch([checking, activeAdmin], ([pending, admin]) => {
+  if (!pending && admin !== peopleOwner.value) peopleOwner.value = ''
+})
 const denied = ref(false)
 const signedOut = ref(inDingTalk && location.hash === '#signed-out')
 const preferAuthorization = computed(() => !!error.value && !denied.value && !signedOut.value)
@@ -244,7 +270,7 @@ async function logout() {
 }
 </script>
 <template>
-  <div v-if="inDingTalk && (verifying || suspended)" class="empty" role="status">正在确认钉钉身份…</div>
+  <div v-if="checking" class="empty" role="status">正在确认钉钉身份…</div>
   <section v-else-if="phone && reconnect" class="panel login">
     <h2>需要重新连接</h2>
     <p>{{ reconnectMessage || '请重新连接以确认登录状态。' }}系统不会自动提交申请或还车。</p>
@@ -404,9 +430,10 @@ async function logout() {
       <Reminders />
       <Employee v-if="state.tab === 'apply' || state.tab === 'mine'" />
       <Dispatch v-else-if="state.tab === 'desk'" />
-      <Fleet v-else-if="state.tab === 'cars'" />
+      <Fleet v-else-if="state.tab === 'cars'" @people="peopleOwner = activeAdmin" />
       <Report v-else />
     </main>
     <Actions v-if="popup && !state.pendingTab" :key="popup.type" :dialog="popup" />
   </template>
+  <People v-if="peopleOwner" :paused="peopleOwner !== activeAdmin" @close="peopleOwner = ''" />
 </template>

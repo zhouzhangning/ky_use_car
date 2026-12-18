@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import VehicleStrip from './VehicleStrip.vue'
-import People from './People.vue'
-import { ref } from 'vue'
 import { b, show } from './store'
 import { num, full, verbs } from './format'
-const people = ref(false)
+defineEmits<{ people: [] }>()
 </script>
 <template>
   <div class="title">
@@ -46,8 +44,7 @@ const people = ref(false)
   <div v-if="b.user.admin" class="panel rules-row member-entry">
     <b>人员与权限</b>
     <span>钉钉首次登录自动登记</span>
-    <div class="actions"><button class="soft" @click="people = true">管理人员</button></div>
-    <People v-if="people" @close="people = false" />
+    <div class="actions"><button class="soft" @click="$emit('people')">管理人员</button></div>
   </div>
   <div class="tiles"><VehicleStrip /></div>
   <section v-if="b.loans?.length" class="panel offline-loans">

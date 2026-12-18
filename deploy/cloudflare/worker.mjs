@@ -307,7 +307,7 @@ export default {
       return protect(
         Response.json(
           {
-            version: auto ? 'cloud-10.8' : 'cloud-10.1',
+            version: auto ? 'cloud-10.8.1' : 'cloud-10.1',
             ...(auto ? { enrollment: 'auto', bootstrap: !!intake && !directoryReady } : {}),
             directApproval: directApproval(env),
             ready: serviceReady,

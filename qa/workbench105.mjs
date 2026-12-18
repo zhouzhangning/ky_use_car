@@ -221,6 +221,22 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
       // Only replace what the host app exposes to the webview.
       await page.addInitScript((os) => {
         const request = async (name, { corpId, clientId }) => {
+          if (name === (os === 'pc' ? 'config' : 'runtime.permission.requestJsApis')) return {}
+          if (name === 'biz.contact.complexPicker') {
+            window.pickerCalls = (window.pickerCalls || 0) + 1
+            Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+            document.dispatchEvent(new Event('visibilitychange'))
+            return new Promise((resolve) => {
+              window.finishPick = (emplId) => {
+                delete window.finishPick
+                resolve({
+                  users: emplId ? [{ emplId }] : [],
+                  departments: [],
+                  selectedCount: emplId ? 1 : 0,
+                })
+              }
+            })
+          }
           if (name !== 'runtime.permission.requestAuthCodeV2') throw Error('unexpected JSAPI')
           return { code: await window.mockAuthorize(corpId, clientId) }
         }
@@ -311,6 +327,8 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
         if (path === '/icons.svg' || path.startsWith('/assets/'))
           return route.fulfill({ path: dist + path })
         paths.push(path)
+        if (path.endsWith('/hr/people/copies') && req.method() !== 'GET')
+          errors.push('selection must not save a list')
         if (path.includes('commands')) errors.push('unexpected command')
         const response = await worker.fetch(
           new Request(url.href, {
@@ -339,6 +357,55 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           Object.defineProperty(document, 'hidden', { configurable: true, value: v })
           document.dispatchEvent(new Event('visibilitychange'))
         }, value)
+      const lookups = () => paths.filter((path) => path.endsWith('/hr/people/lookup')).length
+      const openPicker = async () => {
+        await btn('添加人员').click()
+        await page.waitForFunction(() => !!window.finishPick)
+        await page.locator('main, dialog').first().waitFor({ state: 'detached' })
+      }
+      const finishPick = (id) => page.evaluate((id) => window.finishPick(id), id)
+      async function checkPicking() {
+        const before = calls
+        await btn('车队管理').click()
+        await btn('管理人员').click()
+        await btn('审批抄送 · 0 人').click()
+        await btn('编辑名单').click()
+        // DingTalk can deliver the selection on either side of visibilitychange.
+        await openPicker()
+        await finishPick('root')
+        await page.waitForTimeout(100)
+        assert.equal(lookups(), 0)
+        await hidden(false)
+        await identity('员工root')
+        await btn('核对变更（1）').waitFor({ timeout: 5000 })
+        await openPicker()
+        await hidden(false)
+        await identity('员工root')
+        await finishPick('other')
+        await btn('核对变更（2）').click()
+        await page.getByText('新增 2 人', { exact: true }).waitFor()
+        await btn('返回修改').click()
+        await openPicker()
+        latency = 150
+        const checking = page.waitForRequest((req) => req.url().endsWith(loginPath))
+        await hidden(false)
+        await checking
+        await finishPick('staffhr')
+        assert.equal(await page.locator('dialog').count(), 0)
+        await identity('员工root')
+        await btn('核对变更（3）').waitFor()
+        latency = 0
+        await openPicker()
+        await finishPick(null)
+        await hidden(false)
+        await identity('员工root')
+        await btn('返回编辑').click()
+        await btn('核对变更（3）').waitFor()
+        assert.equal(lookups(), 3)
+        assert.equal(calls, before + 4)
+        assert.equal(await page.evaluate(() => window.pickerCalls), 4)
+        console.log('PASS workbench revalidation, early/late selection and cancel', platform)
+      }
       await page.goto(site)
       await page.locator('.account b span, .login [role=alert]').first().waitFor()
       assert.equal(
@@ -372,11 +439,31 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           loginPath,
         ])
         assert.equal(oauth, 0)
+        dropCookie = originalPage = false
+        await checkPicking()
+        await openPicker()
+        if (platform === 'ios') {
+          broken = true
+          await finishPick('other')
+          await hidden(false)
+          await page.getByText(/未能从钉钉客户端取得免登码/).waitFor()
+          assert.equal(await page.locator('dialog,main').count(), 0)
+          broken = false
+          await btn('重新确认钉钉身份').click()
+          await identity('员工root')
+        } else {
+          employee = 'second'
+          await hidden(false)
+          await identity('员工second')
+          await finishPick('other')
+        }
+        assert.equal(await page.locator('dialog').count(), 0)
+        assert.equal(lookups(), 3, 'failed login or a different admin must abandon the picker')
         assert.deepEqual(errors, [])
         await page.close()
         console.log(
           'PASS open, reopen, single request and',
-          dropCookie ? 'missing cookie' : 'legacy HTML',
+          platform === 'ios' ? 'missing cookie' : 'legacy HTML',
           platform
         )
         continue
@@ -415,11 +502,14 @@ async function browserChecks({ worker, site, env, mock, db, patches }) {
           optimized,
         })
       }
-      await hidden(true)
-      await page.locator('main').waitFor({ state: 'detached' })
+      await checkPicking()
+      await openPicker()
+      await finishPick('root')
       employee = ordinary
       await hidden(false)
       await identity('测试员工')
+      assert.equal(await page.locator('dialog').count(), 0)
+      assert.equal(lookups(), 3, 'discard pending selection on account switch')
       assert.equal(await btn('今日调度').count(), 0)
       assert.equal(await btn('HR 管理').count(), 0)
       await page.locator('#why').fill('本人的草稿')
